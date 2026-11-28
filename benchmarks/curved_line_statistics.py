@@ -75,6 +75,7 @@ def main() -> None:
     params = SpatialModelParams(**{
         **base.__dict__,
         "curve_bend_m": CURVE_BEND_M,
+        "curve_sinuosity": 0.0,  # серия извилистостей — режим амплитуды
         "curve_width_m": CURVE_WIDTH_M,
     })
     print(f"Район 25×25 км, объектов {params.count}, N = {n}, β = {BETA}; "

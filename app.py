@@ -583,16 +583,22 @@ with tab_model:
                                   disabled=tm_model != "linear")
     tm_line_sigma = tc5.number_input("СКО поперечного отклонения, м (линейное)", value=400.0,
                                      min_value=0.0, disabled=tm_model != "linear")
-    tm_curve_bend = tc6.number_input("Извилистость кривой, м", value=2500.0, min_value=0.0,
+    tm_curve_bend = tc6.number_input("Извилистость кривой, м", value=4000.0, min_value=0.0,
                                      disabled=tm_model != "curved")
-    tc7, tc8, _ = st.columns(3)
+    tc7, tc8, tc9, tc10 = st.columns(4)
     tm_curve_width = tc7.number_input("Ширина коридора, м (криволинейное)", value=1000.0,
                                       min_value=0.0, disabled=tm_model != "curved")
+    tm_curve_corr = tc8.number_input("Расстояние корреляции кривизны, м", value=4000.0,
+                                     min_value=1.0, disabled=tm_model != "curved")
+    tm_curve_sin = tc9.number_input("Коэффициент извилистости K (0 — режим амплитуды)",
+                                    value=2.0, min_value=0.0, max_value=2.6, step=0.1,
+                                    disabled=tm_model != "curved")
     tm_curve_file = st.file_uploader(
         "Импорт кривой из GeoJSON (LineString/MultiLineString, WGS 84)",
         type=["geojson", "json"], disabled=tm_model != "curved", key="tm_curve_file")
     if tm_model == "curved":
-        st.caption("Если файл не загружен, кривая строится случайно от хорды района. "
+        st.caption("Если файл не загружен, кривая строится случайно (AR(2)-процесс кривизны "
+                   "с заданным расстоянием корреляции) от хорды района. "
                    "Объекты выбираются равномерно по длине кривой в пределах коридора.")
 
     tm_curve_bytes = tm_curve_file.getvalue() if tm_curve_file is not None else None
@@ -605,7 +611,7 @@ with tab_model:
         float(min_distance), float(boundary_margin), int(max_attempts), int(seed),
         str(tm_model), int(tm_n_clusters), float(tm_cluster_sigma), float(tm_jitter),
         int(tm_n_lines), float(tm_line_sigma), float(tm_curve_bend), float(tm_curve_width),
-        tm_curve_hash,
+        float(tm_curve_corr), float(tm_curve_sin), tm_curve_hash,
     )
     if st.session_state.get("tm_controls") != tm_controls:
         if st.session_state.get("tm_result") is not None:
@@ -653,6 +659,8 @@ with tab_model:
                 line_sigma_m=float(tm_line_sigma),
                 curve_bend_m=float(tm_curve_bend),
                 curve_width_m=float(tm_curve_width),
+                curve_correlation_m=float(tm_curve_corr),
+                curve_sinuosity=float(tm_curve_sin),
             )
         except ValueError as exc:
             st.error(f"Ошибка параметров: {exc}")
@@ -684,6 +692,18 @@ with tab_model:
             st.metric("Число объектов", tm_metrics["n_objects"])
             if tm_result.params.model == "curved":
                 st.metric("Источник кривой", st.session_state.get("tm_curve_source", "случайная кривая"))
+                cd = tm_result.curve_diagnostics
+                if cd:
+                    tgt = cd.get("sinuosity_target")
+                    st.metric("K извилистости (факт)",
+                              f"{cd['sinuosity_actual']:.3f}"
+                              + (f" при цели {tgt:.2f}" if tgt else ""))
+                    st.metric("Длина русла, км", f"{cd['river_length_m'] / 1000.0:.1f}")
+                    st.metric("СКО отклонения от хорды, м", f"{cd['rms_deviation_m']:,.0f}")
+                    st.metric("Траекторий отвергнуто", f"{cd['rejected']} из {cd['attempts']}")
+                    if cd.get("amplitude_fraction") is not None:
+                        st.metric("Использованная амплитуда",
+                                  f"{100.0 * cd['amplitude_fraction']:.0f} % от предельной")
             st.metric("Плотность, объектов/км²", f"{tm_metrics['density_per_km2']:.3f}")
             st.metric("Доля площади района", f"{tm_metrics['objects_area_fraction']:.4f}")
             st.metric("Средняя площадь объекта, м²", f"{tm_metrics['objects_area_mean_m2']:,.0f}")
@@ -787,7 +807,7 @@ with tab_model_stat:
     ts9, ts10, ts11, ts12 = st.columns(4)
     ts_jitter = ts9.slider("Дрожание решётки (регулярный)", 0.0, 1.0, 0.6, key="ts_jitter")
     ts_lines = ts10.number_input("Линейных структур", value=4, min_value=1, step=1, key="ts_lines")
-    ts_curve_bend = ts11.number_input("Извилистость кривой, м", value=2500.0, min_value=0.0,
+    ts_curve_bend = ts11.number_input("Извилистость кривой, м", value=4000.0, min_value=0.0,
                                       key="ts_curve_bend")
     ts_curve_width = ts12.number_input("Ширина коридора кривой, м", value=1000.0,
                                        min_value=0.0, key="ts_curve_width")
@@ -816,6 +836,7 @@ with tab_model_stat:
                 jitter_fraction=float(ts_jitter), n_lines=int(ts_lines),
                 line_sigma_m=400.0,
                 curve_bend_m=float(ts_curve_bend), curve_width_m=float(ts_curve_width),
+                curve_sinuosity=0.0,  # серия извилистостей исследуется в режиме амплитуды
             )
         except ValueError as exc:
             st.error(f"Ошибка параметров: {exc}")
@@ -1054,17 +1075,22 @@ with tab_joint:
                                  disabled=j_law != "linear", key="j_nl")
     j_line_sigma = jc8.number_input("СКО поперечного отклонения T, м (линейное)", value=400.0,
                                     min_value=0.0, disabled=j_law != "linear", key="j_lsig")
-    j_curve_bend = jc9.number_input("Извилистость кривой T, м", value=2500.0, min_value=0.0,
+    j_curve_bend = jc9.number_input("Извилистость кривой T, м", value=4000.0, min_value=0.0,
                                     disabled=j_law != "curved", key="j_cb")
-    jc10, jc11, _ = st.columns(3)
+    jc10, jc11, jc12, jc13 = st.columns(4)
     j_curve_width = jc10.number_input("Ширина коридора T, м (криволинейное)", value=1000.0,
                                       min_value=0.0, disabled=j_law != "curved", key="j_cw")
-    j_curve_file = jc11.file_uploader(
+    j_curve_corr = jc11.number_input("Расстояние корреляции кривизны T, м", value=4000.0,
+                                     min_value=1.0, disabled=j_law != "curved", key="j_cc")
+    j_curve_sin = jc12.number_input("Коэффициент извилистости K (0 — режим амплитуды)",
+                                    value=2.0, min_value=0.0, max_value=2.6, step=0.1,
+                                    disabled=j_law != "curved", key="j_cs")
+    j_curve_file = jc13.file_uploader(
         "Импорт кривой T из GeoJSON", type=["geojson", "json"],
         disabled=j_law != "curved", key="j_curve_file")
     if j_law == "curved":
-        st.caption("Если файл не загружен, кривая строится случайно от хорды района; "
-                   "объекты T — равномерно по длине кривой в пределах коридора.")
+        st.caption("Если файл не загружен, кривая строится случайно (AR(2)-процесс кривизны) "
+                   "от хорды района; объекты T — равномерно по длине кривой в пределах коридора.")
 
     j_curve_bytes = j_curve_file.getvalue() if j_curve_file is not None else None
     j_curve_hash = (hashlib.sha256(j_curve_bytes).hexdigest()
@@ -1101,7 +1127,7 @@ with tab_joint:
         float(min_distance), float(boundary_margin), int(max_attempts),
         str(j_law), int(j_seed_t), int(j_seed_b), int(j_n_clusters), float(j_sigma),
         float(j_jitter), int(j_n_lines), float(j_line_sigma), float(j_curve_bend),
-        float(j_curve_width), j_curve_hash,
+        float(j_curve_width), float(j_curve_corr), float(j_curve_sin), j_curve_hash,
         bool(j_use_obstacles), str(j_b_law),
         int(j_b_count), float(j_b_area_min), float(j_b_area_max),
     )
@@ -1140,6 +1166,8 @@ with tab_joint:
                 jitter_fraction=float(j_jitter), n_lines=int(j_n_lines),
                 line_sigma_m=float(j_line_sigma),
                 curve_bend_m=float(j_curve_bend), curve_width_m=float(j_curve_width),
+                curve_correlation_m=float(j_curve_corr),
+                curve_sinuosity=float(j_curve_sin),
             )
             j_b_params = None
             if j_use_obstacles:
@@ -1186,6 +1214,14 @@ with tab_joint:
         with col_r:
             st.subheader("Геометрическая полнота")
             st.metric("Сгенерировано объектов T", f"{j_summary['n_targets']}")
+            cd = j_result.targets.curve_diagnostics
+            if j_result.targets.params.model == "curved" and cd:
+                tgt = cd.get("sinuosity_target")
+                st.metric("K извилистости русла T (факт)",
+                          f"{cd['sinuosity_actual']:.3f}"
+                          + (f" при цели {tgt:.2f}" if tgt else ""))
+                st.metric("Длина русла T, км", f"{cd['river_length_m'] / 1000.0:.1f}")
+                st.metric("Траекторий отвергнуто", f"{cd['rejected']} из {cd['attempts']}")
             st.metric("P_опт — оптическое покрытие объектов", f"{j_summary['p_opt']:.4f}")
             st.metric("P_скр — доля, требующая досъёмки РСА", f"{j_summary['p_skr']:.4f}")
             st.metric("S(T), км²", f"{j_summary['area_targets_m2'] / 1e6:.2f}")

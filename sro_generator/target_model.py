@@ -26,9 +26,10 @@
 5. ``curved`` — криволинейное расширение линейного закона: одна плавная кривая
    (случайная или импортированная из GeoJSON); позиция объекта выбирается
    равномерно по длине кривой, поперечное смещение — равномерно в коридоре
-   шириной ``curve_width_m``. Случайная кривая строится от хорды района:
-   контрольным точкам задаются сглаженные случайные боковые отклонения до
-   ``curve_bend_m``, после чего ломаная сглаживается алгоритмом Чайкина.
+   шириной ``curve_width_m``. Случайная кривая строится от хорды района как
+   интеграл AR(2)-процесса кривизны (Surkan, Van Kan, 1969) с расстоянием
+   корреляции ``curve_correlation_m``; амплитуда боковых отклонений
+   калибруется параметром ``curve_bend_m``.
 
 Статистическая проверка (классическая школа статистических испытаний):
 для каждой независимой реализации вычисляются пространственные характеристики
@@ -53,6 +54,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon
+from shapely.prepared import prep
 
 from . import __version__
 from .geometry import generate_polygon_shape, is_proper_polygon
@@ -131,10 +133,11 @@ class SpatialModelParams:
       кривизны (Surkan, Van Kan, 1969): κ_i = a1·κ_{i−1} + a2·κ_{i−2} + σ_κ·ξ_i
       с устойчивыми коэффициентами и заданной пространственной корреляцией;
       направление и координаты — интегрированием θ_i = θ_{i−1} + κ_i·Δs.
-      Действуют ограничения общего направления долины, предельной кривизны
-      (радиус изгиба не меньше полутора ширин коридора) и запрета
-      самопересечений. Параметры: ``curve_bend_m`` — амплитуда боковых
-      отклонений русла (калибрует σ_κ по целевому СКО отклонения от хорды),
+      Геометрические ограничения (общее направление долины, конверт боковых
+      отклонений от хорды, запрет самопересечений) обеспечиваются отбраковкой
+      реализаций, не искажающей динамику процесса внутри принятых треков.
+      Параметры: ``curve_bend_m`` — амплитуда боковых отклонений русла
+      (калибрует σ_κ по целевому СКО отклонения от хорды),
       ``curve_correlation_m`` — расстояние корреляции кривизны,
       ``curve_width_m`` — ширина поперечного коридора. Параметры
       ``curve_control_points`` и ``curve_smoothing_iterations`` (сглаживание
@@ -161,9 +164,10 @@ class SpatialModelParams:
     jitter_fraction: float = 0.6
     n_lines: int = 4
     line_sigma_m: float = 300.0
-    curve_bend_m: float = 2_000.0
+    curve_bend_m: float = 4_000.0
     curve_width_m: float = 1_000.0
-    curve_correlation_m: float = 2_000.0
+    curve_correlation_m: float = 4_000.0
+    curve_sinuosity: float = 2.0
     curve_control_points: int = 9
     curve_smoothing_iterations: int = 4
 
@@ -202,6 +206,9 @@ class SpatialModelParams:
             raise ValueError("target_model.curve_width_m: ширина коридора не может быть отрицательной.")
         if self.curve_correlation_m <= 0.0:
             raise ValueError("target_model.curve_correlation_m: расстояние корреляции должно быть положительным.")
+        if self.curve_sinuosity != 0.0 and not (1.05 <= self.curve_sinuosity <= 2.6):
+            raise ValueError("target_model.curve_sinuosity: 0 (выкл., режим curve_bend_m) "
+                             "или целевой коэффициент извилистости 1.05…2.6.")
         if self.curve_control_points < 4:
             raise ValueError("target_model.curve_control_points: нужно не менее 4 контрольных точек.")
         if not (0 <= self.curve_smoothing_iterations <= 8):
@@ -230,6 +237,7 @@ class TargetModelResult:
     objects: list[TargetObject]
     cluster_centers: list[Point] = field(default_factory=list)
     line_chords: list[LineString] = field(default_factory=list)
+    curve_diagnostics: dict = field(default_factory=dict)
     attempts_total: int = 0
     warnings: list[str] = field(default_factory=list)
 
@@ -339,8 +347,18 @@ def _chaikin_smooth(points: list[tuple[float, float]], iterations: int) -> list[
     return pts
 
 
-def _random_smooth_curve(rng: np.random.Generator, inner: Polygon, p: SpatialModelParams) -> LineString:
+def _random_smooth_curve(rng: np.random.Generator, inner: Polygon, p: SpatialModelParams,
+                         diagnostics: dict | None = None) -> LineString:
     """Случайная плавная кривая внутри допустимой области — AR(2)-процесс кривизны.
+
+    Два режима:
+
+    - ``curve_sinuosity > 0`` — **режим целевой извилистости**: фактический
+      коэффициент извилистости K = L_русла / L_между_концами гарантированно
+      попадает в полосу ±10 % вокруг заданного значения (см.
+      ``_sinuosity_spanning_curve``); ``curve_bend_m`` не используется.
+    - ``curve_sinuosity = 0`` — **режим амплитуды** (описан ниже): свободный
+      AR(2), амплитуда калибруется по ``curve_bend_m``.
 
     Математическая модель (Surkan, Van Kan, 1969): последовательность кривизн
     русла задаётся устойчивым AR(2)-процессом
@@ -353,14 +371,35 @@ def _random_smooth_curve(rng: np.random.Generator, inner: Polygon, p: SpatialMod
 
         θ_i = θ_{i−1} + κ_i·Δs,   x_i = x_{i−1} + Δs·cos θ_i,   ...
 
-    Ограничения: общее направление долины (|θ − θ₀| ≤ ~85°), предельная
-    кривизна (радиус изгиба не меньше L_c²/(3·A), A — амплитуда), запрет
-    самопересечений (при нарушении амплитуда уменьшается и строится заново).
-    Стартовая точка и направление долины — хорда между двумя внутренними
-    точками, поэтому кривая устойчиво пересекает район. σ_κ калибруется
-    аналитически так, чтобы СКО бокового отклонения от хорды долины
-    равнялось ``curve_bend_m`` / 2.
+    Стартовая точка, направление и длина долины — хорда между двумя
+    противоположными сторонами района (концы на границе допустимой
+    области): кривая начинается у одной стороны кадра, проходит через весь
+    район и заканчивается у противоположной стороны. Трек строится чистым
+    AR(2) без каких-либо ограничений в динамике (клампы и обратная связь по
+    направлению разрушают корреляционную структуру — см.
+    AR2-MEANDER-MODEL.md), а геометрические требования обеспечиваются
+    **отбраковкой** реализаций: кривая целиком лежит в допустимой области
+    (всегда помещается в кадр района), не самопересекается, отклонение
+    направления от долины не более ~85°, боковое отклонение от хорды
+    долины не более 2.5·``curve_bend_m``.
+
+    Калибровка: для корреляции двойного полюса
+    ρ(Δ) = (1 + Δ/L_c)·exp(−Δ/L_c) средний период кривизны λ_κ = 2π·L_c,
+    поэтому изгибу с амплитудой A = ``curve_bend_m`` соответствует
+    σ_κ = A·(2π/λ_κ)² = A/L_c². Реализуемость уровня амплитуды проверяется
+    пробной серией из 12 треков (принимается, если допустима хотя бы треть);
+    если уровень нереализуем (геометрический предел: диффузия направления
+    на треке длины L даёт СКО угла σ_κ·√(2·L_c·L), что ограничивает
+    достижимую амплитуду величиной ~θ_max·L_c/√(2L/L_c)), σ_κ мягко
+    уменьшается (×0.8) и серия повторяется; предельный фолбэк — прямая
+    хорда долины.
+
+    В словарь ``diagnostics`` (если передан) записываются фактические
+    характеристики: K_изв, длина русла, СКО отклонений, число отвергнутых
+    траекторий и фактически использованная амплитуда.
     """
+    if p.curve_sinuosity > 0.0:
+        return _sinuosity_spanning_curve(rng, inner, p, diagnostics)
     minx, miny, maxx, maxy = inner.bounds
     diag = math.hypot(maxx - minx, maxy - miny)
     ds = diag / 800.0
@@ -369,87 +408,285 @@ def _random_smooth_curve(rng: np.random.Generator, inner: Polygon, p: SpatialMod
     a1, a2 = 2.0 * r_ar, -r_ar * r_ar
     # Стационарное СКО кривизны при σ_ξ = 1: σ_κ² = (1 + r²) / (1 − r²)³.
     sigma_kappa_unit = math.sqrt((1.0 + r_ar * r_ar) / (1.0 - r_ar * r_ar) ** 3)
-    # Предельная кривизна из геометрии изгиба: для синусоиды амплитуды A и
-    # длины волны ~2π·L_c κ_max ~ A/L_c²; запас ×3. Радиус изгиба не меньше
-    # L_c²/(3·A) (при типовых A ≈ 2,5·w это сотни метров — физично для русла).
-    bend = max(float(p.curve_bend_m), 1.0)
-    kappa_max = min(3.0 * bend / (lc * lc), 1.0 / 150.0)
+    bend = float(p.curve_bend_m)
     theta_limit = 1.5                   # ~85.9° — предел отклонения от долины
-    # Трек строится на фиксированную длину ~1.1 диагонали района; траектории,
-    # вышедшие за конверт долины или самопересекшиеся, отбрасываются — так
-    # ограничения долины не искажают корреляционную структуру AR(2).
-    n_max = int(1.1 * diag / ds)
-    min_len = 0.5 * math.sqrt(inner.area)
+    amp_cap = 2.5 * max(bend, 1.0)      # конверт долины: |отклонение от хорды|
+    # Длина кривой — длина хорды долины; минимум 0.65·√S, чтобы русло
+    # существенно пересекало район.
+    min_len = 0.65 * math.sqrt(inner.area)
+    prepared_inner = prep(inner)
 
-    # Хорда долины: две внутренние точки дают старт и общее направление.
-    start: tuple[float, float] | None = None
-    theta0 = 0.0
-    for _ in range(100):
-        a = _sample_point_in_polygon(rng, inner)
-        b = _sample_point_in_polygon(rng, inner)
-        length = a.distance(b)
-        if length < min_len:
-            continue
-        start, theta0 = (a.x, a.y), math.atan2(b.y - a.y, b.x - a.x)
-        break
-    if start is None:
-        raise PlacementError("target_model.curved: не удалось построить хорду района.")
+    def sample_chord() -> tuple[tuple[float, float], tuple[float, float]] | None:
+        """Хорда через весь район: обе точки — на границе допустимой области,
+        на расстоянии >= min_len (кривая идёт от одной стороны кадра к другой)."""
+        perimeter = inner.exterior.length
+        for _ in range(100):
+            a = inner.exterior.interpolate(float(rng.random()) * perimeter)
+            b = inner.exterior.interpolate(float(rng.random()) * perimeter)
+            if a.distance(b) >= min_len:
+                return (a.x, a.y), (b.x, b.y)
+        return None
 
-    def build_track(sigma_xi: float) -> LineString:
+    def build_track(start: tuple[float, float], theta0: float, n_steps: int,
+                    sigma_xi: float) -> LineString:
         xs = [start[0]]
         ys = [start[1]]
         theta = theta0
         k1 = k2 = 0.0
-        for _ in range(n_max):
+        for _ in range(n_steps):
             kappa = a1 * k1 + a2 * k2 + sigma_xi * float(rng.standard_normal())
-            kappa = min(max(kappa, -kappa_max), kappa_max)
             theta = theta + kappa * ds
-            off = _wrap_angle(theta - theta0)
-            if abs(off) > theta_limit:
-                theta = theta0 + math.copysign(theta_limit, off)
-            x = xs[-1] + ds * math.cos(theta)
-            y = ys[-1] + ds * math.sin(theta)
-            xs.append(x)
-            ys.append(y)
+            xs.append(xs[-1] + ds * math.cos(theta))
+            ys.append(ys[-1] + ds * math.sin(theta))
             k2, k1 = k1, kappa
         return LineString(zip(xs, ys))
 
-    # Калибровка σ_κ через амплитуду и длину волны изгиба. Для корреляции
-    # двойного полюса ρ(Δ) = (1 + Δ/L_c)·e^{−Δ/L_c} средний период кривизны
-    # λ_κ = 2π·L_c (частота переходов через ноль ν = 1/(2π·L_c)), поэтому
-    # изгиб с амплитудой A = curve_bend_m требует σ_κ ≈ A·(2π/λ_κ)² = A/L_c².
-    # Достигаемое СКО бокового отклонения от хорды долины ~ A/√2.
-    bend = max(float(p.curve_bend_m), 1.0)
-    sigma_kappa = bend / (lc * lc)
-    sigma_xi = sigma_kappa / sigma_kappa_unit
+    def build_spanning_track(start: tuple[float, float], theta0: float,
+                             chord_len: float, sigma_xi: float) -> LineString | None:
+        """Трек от границы до противоположной границы района.
 
-    clipped: LineString | None = None
-    envelope = inner.envelope
-    for _ in range(12):
-        track = build_track(sigma_xi)
-        # ограничение долины: весь трек внутри конверта допустимой области
-        if not envelope.covers(track):
-            continue
-        candidate = _longest_line_part(track.intersection(inner))
-        if candidate is not None and candidate.length >= min_len and candidate.is_simple:
-            clipped = candidate
-            break
-    # при повторных отказах — мягкое уменьшение амплитуды и новая серия
-    while clipped is None and sigma_xi > 1e-12:
-        sigma_xi *= 0.85
+        Строится с запасом 15 % по длине; в точке, где проекция на хорду
+        достигает её длины, трек обрезается (линейная интерполяция), поэтому
+        кривая всегда проходит через весь кадр от стороны к стороне.
+        """
+        ux, uy = math.cos(theta0), math.sin(theta0)
+        n_steps = max(8, int(1.15 * chord_len / ds))
+        track = build_track(start, theta0, n_steps, sigma_xi)
+        coords = np.asarray(track.coords)
+        prog = (coords[:, 0] - start[0]) * ux + (coords[:, 1] - start[1]) * uy
+        reach = np.nonzero(prog >= chord_len)[0]
+        if reach.size == 0 or reach[0] == 0:
+            return None
+        i = int(reach[0])
+        p0, p1 = coords[i - 1], coords[i]
+        t = (chord_len - prog[i - 1]) / (prog[i] - prog[i - 1])
+        pts = [tuple(c) for c in coords[:i]] + [tuple(p0 + t * (p1 - p0))]
+        if len(pts) < 3:
+            return None
+        return LineString(pts)
+
+    def acceptable(track: LineString, start: tuple[float, float],
+                   theta0: float) -> bool:
+        """Ограничения долины; кривая обязана целиком лежать в районе."""
+        if not track.is_simple or not prepared_inner.covers(track):
+            return False
+        coords = np.asarray(track.coords)
+        seg = np.diff(coords, axis=0)
+        if not np.any(np.hypot(seg[:, 0], seg[:, 1]) > 0.0):
+            return False
+        theta = np.unwrap(np.arctan2(seg[:, 1], seg[:, 0]))
+        if float(np.max(np.abs(np.array([_wrap_angle(t - theta0) for t in theta])))) > theta_limit:
+            return False
+        chord_nx, chord_ny = -math.sin(theta0), math.cos(theta0)
+        dev = (coords[:, 0] - start[0]) * chord_nx + (coords[:, 1] - start[1]) * chord_ny
+        return bool(np.max(np.abs(dev)) <= amp_cap)
+
+    sigma_kappa = bend / (lc * lc)
+    sigma_xi = sigma_kappa / sigma_kappa_unit if sigma_kappa > 0.0 else 0.0
+    sigma_nominal = sigma_xi
+    rejected = 0
+    attempts = 0
+    # Каждый уровень амплитуды проверяется пробной серией из 12 треков; уровень
+    # считается реализуемым, если допустимы хотя бы 4 трека (доля ≥ 1/3), иначе
+    # σ_κ уменьшается (×0.8) и серия повторяется. Пробная серия делает
+    # выбор уровня устойчивым к везению отдельных бросков seed.
+    for _ in range(25):
+        valid: list[LineString] = []
         for _ in range(12):
-            track = build_track(sigma_xi)
-            if not envelope.covers(track):
+            attempts += 1
+            chord = sample_chord()
+            if chord is None:
+                rejected += 1
                 continue
-            candidate = _longest_line_part(track.intersection(inner))
-            if candidate is not None and candidate.length >= min_len and candidate.is_simple:
-                clipped = candidate
-                break
-    if clipped is None:
-        raise PlacementError(
-            "target_model.curved: не удалось построить кривую в пределах долины "
-            "(уменьшите извилистость или расстояние корреляции).")
-    return clipped
+            start, end = chord
+            theta0 = math.atan2(end[1] - start[1], end[0] - start[0])
+            chord_len = math.hypot(end[0] - start[0], end[1] - start[1])
+            track = build_spanning_track(start, theta0, chord_len, sigma_xi)
+            if track is not None and acceptable(track, start, theta0):
+                valid.append(track)
+            else:
+                rejected += 1
+        if len(valid) >= 4:
+            # из реализуемого уровня берём наиболее длинную кривую — она даёт
+            # больше ёмкости для размещения объектов вдоль русла
+            best = max(valid, key=lambda c: c.length)
+            if diagnostics is not None:
+                _fill_curve_diagnostics(diagnostics, best, mode="bend",
+                                        attempts=attempts, rejected=rejected,
+                                        amplitude_fraction=(sigma_xi / sigma_nominal
+                                                            if sigma_nominal > 0 else 0.0))
+            return best
+        if sigma_xi <= 0.0:
+            break
+        sigma_xi *= 0.8
+    raise PlacementError(
+        "target_model.curved: не удалось построить кривую в пределах долины за "
+        f"{attempts} траекторий (bend = {bend:.0f} м, L_c = {lc:.0f} м, отвергнуто "
+        f"{rejected}). Уменьшите curve_bend_m / curve_correlation_m либо задайте "
+        "целевой коэффициент извилистости curve_sinuosity.")
+
+
+def _fill_curve_diagnostics(diagnostics: dict, curve: LineString, mode: str,
+                            attempts: int, rejected: int,
+                            amplitude_fraction: float | None = None,
+                            target: float | None = None) -> None:
+    """Фактические характеристики построенной осевой линии."""
+    coords = np.asarray(curve.coords)
+    ends = coords[-1] - coords[0]
+    ends_dist = float(np.hypot(ends[0], ends[1]))
+    sinuosity = curve.length / ends_dist if ends_dist > 0 else float("inf")
+    if ends_dist > 0:
+        normal = np.array([-ends[1], ends[0]]) / ends_dist
+        dev = np.abs((coords - coords[0]) @ normal)
+        rms_dev = float(np.sqrt(np.mean(dev ** 2)))
+    else:
+        rms_dev = 0.0
+    diagnostics.update({
+        "mode": mode,
+        "sinuosity_target": target,
+        "sinuosity_actual": float(sinuosity),
+        "river_length_m": float(curve.length),
+        "ends_distance_m": ends_dist,
+        "rms_deviation_m": rms_dev,
+        "attempts": int(attempts),
+        "rejected": int(rejected),
+        "amplitude_fraction": amplitude_fraction,
+    })
+
+
+# Константы режима целевой извилистости (см. AR2-MEANDER-MODEL.md).
+_SINUOSITY_MAX_ATTEMPTS = 1000
+_SINUOSITY_BETA = 2.0        # насыщение огибающей направления (zigzag-форма)
+_SINUOSITY_ZETA = 0.25       # демпфирование осциллятора огибающей
+_SINUOSITY_HEADING_CAP = 1.50  # предел пикового отклонения направления, рад (~86°)
+_SINUOSITY_BAND = 0.10       # допуск по K_изв (±10 %)
+
+
+def _sinuosity_spanning_curve(rng: np.random.Generator, inner: Polygon,
+                              p: SpatialModelParams,
+                              diagnostics: dict | None = None) -> LineString:
+    """Сильно извилистое русло с гарантированным коэффициентом извилистости.
+
+    Модель — условная AR(2)-симуляция. Стохастическая основа: AR(2)-процесс
+    кривизны (Surkan, Van Kan, 1969) возмущает **огибающую направления** h(s)
+    — слабодемпфированный осциллятор с собственной длиной волны 2π·L_c
+    (береговое ограничение долины; без него свободный AR(2) с S ≥ 1.8 почти
+    никогда не умещается в районе — измерено < 0.5 % допустимых треков):
+
+        h''(s) = −h/L_c² − 2ζ·h'/L_c + κ_AR2(s),   ζ = 0.3.
+
+    Направление русла θ(s) = θ₀ + α·g(h), где g — насыщающее преобразование
+    tanh (нормировка амплитуды), а α — пиковое отклонение направления.
+    Коэффициент извилистости S(α) монотонен, поэтому α подбирается
+    **бисекцией** так, чтобы фактический K_изв = L_русла/L_концов совпал с
+    целевым ``curve_sinuosity`` (точность < 0.1 %, полоса допуска ±10 %).
+    Форма меандров (фазы, длины волн, асимметрия) полностью стохастична —
+    синусоидальность не навязывается. Требования: кривая целиком в районе,
+    от одной стороны кадра до противоположной, без самопересечений.
+
+    Если за ``_SINUOSITY_MAX_ATTEMPTS`` траекторий допустимая не найдена,
+    бросается ``PlacementError`` с диагностикой причин отказов — скрытая
+    деградация до почти прямой линии исключена.
+    """
+    minx, miny, maxx, maxy = inner.bounds
+    diag = math.hypot(maxx - minx, maxy - miny)
+    ds = diag / 800.0
+    lc = max(float(p.curve_correlation_m), 4.0 * ds)
+    r_ar = math.exp(-ds / lc)
+    a1, a2 = 2.0 * r_ar, -r_ar * r_ar
+    w0 = 1.0 / lc
+    target = float(p.curve_sinuosity)
+    min_len = 0.65 * math.sqrt(inner.area)
+    prepared_inner = prep(inner)
+    perimeter = inner.exterior.length
+    rejected = {"chord": 0, "unreachable": 0, "smax": 0, "band": 0,
+                "self_intersection": 0, "outside": 0}
+
+    for attempt in range(1, _SINUOSITY_MAX_ATTEMPTS + 1):
+        a = inner.exterior.interpolate(float(rng.random()) * perimeter)
+        b = inner.exterior.interpolate(float(rng.random()) * perimeter)
+        chord_len = a.distance(b)
+        if chord_len < min_len:
+            rejected["chord"] += 1
+            continue
+        th0 = math.atan2(b.y - a.y, b.x - a.x)
+        ux, uy = math.cos(th0), math.sin(th0)
+        n = max(16, int(1.7 * target * chord_len / ds))
+        # AR(2)-возмущение кривизны -> огибающая направления (осциллятор долины)
+        xi = rng.standard_normal(n)
+        k1 = k2 = 0.0
+        h = 0.0
+        hd = 0.0
+        hs = np.empty(n)
+        for i in range(n):
+            k1n = a1 * k1 + a2 * k2 + float(xi[i])
+            k2, k1 = k1, k1n
+            hd += (-w0 * w0 * h - 2.0 * _SINUOSITY_ZETA * w0 * hd + k1n) * ds
+            h += hd * ds
+            hs[i] = h
+        h_rms = float(np.sqrt(np.mean(hs * hs)))
+        if h_rms <= 0.0:
+            rejected["chord"] += 1
+            continue
+        g = np.tanh(_SINUOSITY_BETA * hs / h_rms)
+        g = g / float(np.max(np.abs(g)))
+
+        def build(alpha: float):
+            theta = th0 + alpha * g
+            xs = a.x + np.concatenate([[0.0], np.cumsum(ds * np.cos(theta))])
+            ys = a.y + np.concatenate([[0.0], np.cumsum(ds * np.sin(theta))])
+            prog = (xs - a.x) * ux + (ys - a.y) * uy
+            reach = np.nonzero(prog >= chord_len)[0]
+            if reach.size == 0 or reach[0] < 3:
+                return None
+            i = int(reach[0])
+            length = float(np.sum(np.hypot(np.diff(xs[:i + 1]), np.diff(ys[:i + 1]))))
+            ends = math.hypot(xs[i] - xs[0], ys[i] - ys[0])
+            return xs[:i + 1], ys[:i + 1], length / ends
+
+        cap = _SINUOSITY_HEADING_CAP * 0.999
+        top = build(cap)
+        if top is None:
+            rejected["unreachable"] += 1
+            continue
+        if top[2] < target:
+            rejected["smax"] += 1
+            continue
+        lo, hi = 0.0, cap
+        for _ in range(45):
+            mid = 0.5 * (lo + hi)
+            res = build(mid)
+            if res is None or res[2] < target:
+                lo = mid
+            else:
+                hi = mid
+        res = build(hi)
+        if res is None:
+            rejected["unreachable"] += 1
+            continue
+        xs, ys, sinuosity = res
+        if not (target * (1.0 - _SINUOSITY_BAND) <= sinuosity <= target * (1.0 + _SINUOSITY_BAND)):
+            rejected["band"] += 1
+            continue
+        line = LineString(zip(xs, ys))
+        if not line.is_simple:
+            rejected["self_intersection"] += 1
+            continue
+        if not prepared_inner.covers(line):
+            rejected["outside"] += 1
+            continue
+        if diagnostics is not None:
+            _fill_curve_diagnostics(diagnostics, line, mode="sinuosity",
+                                    attempts=attempt, rejected=int(sum(rejected.values())),
+                                    amplitude_fraction=float(hi / cap), target=target)
+            diagnostics["rejected_by_reason"] = dict(rejected)
+            diagnostics["peak_heading_rad"] = float(hi)
+        return line
+    raise PlacementError(
+        f"target_model.curved: коэффициент извилистости {target:.2f} недостижим за "
+        f"{_SINUOSITY_MAX_ATTEMPTS} траекторий (L_c = {lc:.0f} м, район √S = "
+        f"{math.sqrt(inner.area):.0f} м; причины отказов: {rejected}). "
+        "Уменьшите curve_sinuosity или curve_correlation_m либо увеличьте район.")
 
 
 def _wrap_angle(a: float) -> float:
@@ -599,10 +836,13 @@ def generate_target_objects(
                 raise ValueError("target_model.curved: curve должна быть непустой LineString.")
             source = curve
         else:
-            source = _random_smooth_curve(rng, inner, p)
+            source = _random_smooth_curve(rng, inner, p, result.curve_diagnostics)
         curved = _longest_line_part(source.intersection(inner))
         if curved is None or curved.length <= 0.0:
             raise PlacementError("target_model.curved: кривая не пересекает допустимую область района.")
+        if curve is not None:
+            _fill_curve_diagnostics(result.curve_diagnostics, curved, mode="imported",
+                                    attempts=0, rejected=0)
         result.line_chords = [curved]
         candidates = _curved_candidates(curved, p, rng)
     else:

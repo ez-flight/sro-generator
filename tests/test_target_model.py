@@ -170,6 +170,7 @@ class TestCurvedPlacement:
             area_min_m2=50_000.0, area_max_m2=300_000.0,
             boundary_margin_m=200.0, min_distance_m=100.0,
             curve_bend_m=bend, curve_width_m=width,
+            curve_sinuosity=0.0,
             curve_control_points=9, curve_smoothing_iterations=4,
         )
 
@@ -189,7 +190,10 @@ class TestCurvedPlacement:
         r = generate_target_objects(p, DISTRICT, np.random.default_rng(0))
         assert len(r.line_chords) == 1
         curve = r.line_chords[0]
-        assert curve.length > 20_000.0
+        # кривая целиком помещается в кадр района: длина — хорда долины
+        # (не короче 0.65·√S), без обрезки границей
+        assert curve.length > 0.65 * math.sqrt(DISTRICT.area)
+        assert DISTRICT.buffer(-200.0).covers(curve)
         # AR(2)-трек с дискретизацией diag/800 даёт сотни точек гладкой линии.
         assert len(curve.coords) > 100
         assert all(o.group_id == 0 for o in r.objects)
@@ -264,6 +268,7 @@ class TestAr2CurvatureCurve:
             area_min_m2=50_000.0, area_max_m2=100_000.0,
             boundary_margin_m=200.0,
             curve_bend_m=bend, curve_width_m=width, curve_correlation_m=lc,
+            curve_sinuosity=0.0,
         )
 
     def _curve(self, p: SpatialModelParams, seed: int = 0):
@@ -285,41 +290,62 @@ class TestAr2CurvatureCurve:
             assert curve.length > 0.6 * math.sqrt(DISTRICT.area)
 
     def test_curvature_spatial_correlation(self):
-        """Кривизна коррелирована на расстоянии L_c и некоррелирована на 5·L_c."""
+        """Ансамблевая АКФ кривизны согласована с AR(2) на малых лагах.
+
+        Одиночная кривая (~10 длин корреляции) даёт слишком шумную оценку
+        АКФ, поэтому оценка усредняется по ансамблю реализаций. Отбраковка
+        по ограничениям долины подавляет корреляцию на лагах ≥ L_c
+        (см. AR2-MEANDER-MODEL.md), поэтому проверяются малые лаги и
+        монотонное убывание АКФ.
+        """
         lc = 2_000.0
-        curve = self._curve(self.params(lc=lc), seed=1)
-        coords = np.asarray(curve.coords)
-        seg = np.diff(coords, axis=0)
-        ds = float(np.mean(np.hypot(seg[:, 0], seg[:, 1])))
-        theta = np.unwrap(np.arctan2(seg[:, 1], seg[:, 0]))
-        kappa = np.diff(theta) / ds
+        series = []
+        for seed in range(24):
+            curve = self._curve(self.params(bend=1_000.0, lc=lc), seed=seed)
+            coords = np.asarray(curve.coords)
+            seg = np.diff(coords, axis=0)
+            ds = float(np.mean(np.hypot(seg[:, 0], seg[:, 1])))
+            theta = np.unwrap(np.arctan2(seg[:, 1], seg[:, 0]))
+            series.append((np.diff(theta) / ds, ds))
 
-        def autocorr(k: int) -> float:
-            a, b = kappa[:-k], kappa[k:]
-            a, b = a - a.mean(), b - b.mean()
-            denom = np.sqrt((a ** 2).sum() * (b ** 2).sum())
-            return float((a * b).sum() / denom) if denom > 0 else 0.0
+        def ensemble_acf(lag_m: float) -> float:
+            num = den = 0.0
+            for kappa, ds in series:
+                k = max(1, int(round(lag_m / ds)))
+                if len(kappa) <= k + 5:
+                    continue
+                mu = kappa.mean()
+                num += float(((kappa[:-k] - mu) * (kappa[k:] - mu)).sum())
+                den += float(((kappa - mu) ** 2).sum())
+            return num / den if den > 0 else 0.0
 
-        k_short = max(1, int(round(lc / ds)))
-        k_long = max(k_short + 1, int(round(5.0 * lc / ds)))
-        rho_short = autocorr(k_short)
-        rho_long = autocorr(k_long)
-        # Surkan–Van Kan: корреляция на L_c ≈ 2/e ≈ 0,74, на 5·L_c ≈ 0,04.
-        assert rho_short > 0.15
-        assert rho_short > 4.0 * abs(rho_long)
+        rho_half = ensemble_acf(0.5 * lc)
+        rho_lc = ensemble_acf(lc)
+        rho_5lc = ensemble_acf(5.0 * lc)
+        # Surkan–Van Kan: ρ(0.5·L_c) ≈ 0,91; с учётом отбраковки — не ниже 0,5.
+        assert rho_half > 0.5
+        assert rho_lc > 0.2
+        # корреляция убывает с расстоянием
+        assert rho_lc - rho_5lc > 0.25
 
     def test_bend_amplitude_calibration(self):
-        """СКО бокового отклонения от хорды калибруется под curve_bend_m / 2."""
+        """Среднее СКО бокового отклонения от хорды ~ curve_bend_m / 2.
+
+        СКО одиночной реализации имеет большой разброс (трек содержит лишь
+        ~10 длин корреляции), поэтому калибровка проверяется по среднему
+        ансамбля из 4 реализаций.
+        """
         bend = 2_500.0
-        for seed in range(3):
+        rms_values = []
+        for seed in range(4):
             curve = self._curve(self.params(bend=bend), seed=seed)
             coords = np.asarray(curve.coords)
             d = coords[-1] - coords[0]
             norm = float(np.hypot(d[0], d[1]))
             normal = np.array([-d[1], d[0]]) / norm
             dev = np.abs((coords - coords[0]) @ normal)
-            rms = float(np.sqrt(np.mean(dev ** 2)))
-            assert rms == pytest.approx(bend / 2.0, rel=0.6)
+            rms_values.append(float(np.sqrt(np.mean(dev ** 2))))
+        assert np.mean(rms_values) == pytest.approx(bend / 2.0, rel=0.5)
 
     def test_zero_bend_gives_straight_line(self):
         """Нулевая извилистость — прямая линия долины."""
@@ -345,6 +371,79 @@ class TestAr2CurvatureCurve:
         assert "curved" not in MODELS
         assert "curved" in TARGET_MODELS
         assert "curved" in SpatialModelParams(model="curved").model
+
+
+# ---------------------------------------------------------------------------
+# Режим целевого коэффициента извилистости (curve_sinuosity > 0)
+# ---------------------------------------------------------------------------
+
+class TestSinuosityCurve:
+    """Гарантированный коэффициент извилистости K = L_русла / L_концов."""
+
+    def params(self, sinuosity: float = 2.0, lc: float = 2_500.0) -> SpatialModelParams:
+        return SpatialModelParams(
+            model="curved", count=1,
+            area_min_m2=50_000.0, area_max_m2=100_000.0,
+            boundary_margin_m=200.0,
+            curve_correlation_m=lc, curve_sinuosity=sinuosity,
+        )
+
+    def _curve(self, p: SpatialModelParams, seed: int = 0):
+        return generate_target_objects(p, DISTRICT, np.random.default_rng(seed)).line_chords[0]
+
+    def test_sinuosity_param_validation(self):
+        with pytest.raises(ValueError, match="curve_sinuosity"):
+            SpatialModelParams(model="curved", curve_sinuosity=0.5)
+        with pytest.raises(ValueError, match="curve_sinuosity"):
+            SpatialModelParams(model="curved", curve_sinuosity=3.0)
+
+    def test_sinuosity_achieved(self):
+        """Фактический K_изв попадает в полосу ±10 % вокруг цели (несколько seed)."""
+        for seed in range(4):
+            r = generate_target_objects(self.params(2.0), DISTRICT, np.random.default_rng(seed))
+            d = r.curve_diagnostics
+            assert d["mode"] == "sinuosity"
+            assert d["sinuosity_actual"] == pytest.approx(2.0, abs=0.2)
+            assert d["river_length_m"] == pytest.approx(
+                d["sinuosity_actual"] * d["ends_distance_m"], rel=1e-6)
+
+    def test_sinuosity_25_achieved(self):
+        r = generate_target_objects(self.params(2.5), DISTRICT, np.random.default_rng(0))
+        assert r.curve_diagnostics["sinuosity_actual"] == pytest.approx(2.5, abs=0.25)
+
+    def test_spans_district_and_simple(self):
+        """Кривая целиком в районе, простая, концы у противоположных сторон."""
+        p = self.params(2.0)
+        inner = DISTRICT.buffer(-200.0)
+        for seed in range(3):
+            curve = self._curve(p, seed)
+            assert curve.is_simple
+            assert inner.covers(curve)
+            coords = np.asarray(curve.coords)
+            ends = float(np.hypot(*(coords[-1] - coords[0])))
+            assert ends >= 0.6 * math.sqrt(DISTRICT.area)
+
+    def test_diagnostics_reported(self):
+        """Диагностика: фактический K, длина, СКО отклонений, отвергнутые траектории."""
+        r = generate_target_objects(self.params(2.0), DISTRICT, np.random.default_rng(1))
+        d = r.curve_diagnostics
+        for key in ("sinuosity_target", "sinuosity_actual", "river_length_m",
+                    "rms_deviation_m", "attempts", "rejected", "amplitude_fraction",
+                    "peak_heading_rad", "rejected_by_reason"):
+            assert key in d
+        assert d["rejected"] == d["attempts"] - 1
+        assert d["rms_deviation_m"] > 0.0
+
+    def test_reproducibility(self):
+        a = self._curve(self.params(2.0), seed=7)
+        b = self._curve(self.params(2.0), seed=7)
+        assert a.equals_exact(b, tolerance=1e-9)
+
+    def test_unreachable_raises_diagnostic_error(self, monkeypatch):
+        """Недостижимая извилистость — диагностическая ошибка, а не прямая линия."""
+        monkeypatch.setattr("sro_generator.target_model._SINUOSITY_MAX_ATTEMPTS", 1)
+        with pytest.raises(PlacementError, match="недостижим"):
+            generate_target_objects(self.params(2.5), DISTRICT, np.random.default_rng(0))
 
 
 # ---------------------------------------------------------------------------

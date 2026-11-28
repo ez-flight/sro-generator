@@ -138,7 +138,7 @@ class TestCurvedLineStatistics:
             assert last["ci_low"] < last["m_star"] < last["ci_high"]
 
     def test_curved_line_study_reproducible(self):
-        p = SpatialModelParams(model="curved", count=10, curve_width_m=600.0)
+        p = SpatialModelParams(model="curved", count=10, curve_width_m=600.0, curve_sinuosity=0.0)
         a = run_curved_line_study(p, DISTRICT, bend_values=[1_000.0], realizations=8,
                                   seed_start=0, beta=0.95)
         b = run_curved_line_study(p, DISTRICT, bend_values=[1_000.0], realizations=8,
@@ -158,7 +158,7 @@ class TestCurvedLineStatistics:
             assert key in run
 
     def test_write_curved_line_outputs(self, tmp_path):
-        p = SpatialModelParams(model="curved", count=8, curve_width_m=500.0)
+        p = SpatialModelParams(model="curved", count=8, curve_width_m=500.0, curve_sinuosity=0.0)
         study = run_curved_line_study(p, DISTRICT, bend_values=[0.0, 1_000.0],
                                       realizations=5, seed_start=0, beta=0.95)
         paths = write_curved_line_csv(study, tmp_path)
