@@ -588,10 +588,10 @@ with tab_model:
     tc7, tc8, tc9, tc10 = st.columns(4)
     tm_curve_width = tc7.number_input("Ширина коридора, м (криволинейное)", value=1000.0,
                                       min_value=0.0, disabled=tm_model != "curved")
-    tm_curve_corr = tc8.number_input("Расстояние корреляции кривизны, м", value=4000.0,
+    tm_curve_corr = tc8.number_input("Расстояние корреляции кривизны, м", value=8000.0,
                                      min_value=1.0, disabled=tm_model != "curved")
     tm_curve_sin = tc9.number_input("Коэффициент извилистости K (0 — режим амплитуды)",
-                                    value=2.0, min_value=0.0, max_value=2.6, step=0.1,
+                                    value=1.2, min_value=0.0, max_value=2.6, step=0.1,
                                     disabled=tm_model != "curved")
     tm_curve_file = st.file_uploader(
         "Импорт кривой из GeoJSON (LineString/MultiLineString, WGS 84)",
@@ -1080,10 +1080,10 @@ with tab_joint:
     jc10, jc11, jc12, jc13 = st.columns(4)
     j_curve_width = jc10.number_input("Ширина коридора T, м (криволинейное)", value=1000.0,
                                       min_value=0.0, disabled=j_law != "curved", key="j_cw")
-    j_curve_corr = jc11.number_input("Расстояние корреляции кривизны T, м", value=4000.0,
+    j_curve_corr = jc11.number_input("Расстояние корреляции кривизны T, м", value=8000.0,
                                      min_value=1.0, disabled=j_law != "curved", key="j_cc")
     j_curve_sin = jc12.number_input("Коэффициент извилистости K (0 — режим амплитуды)",
-                                    value=2.0, min_value=0.0, max_value=2.6, step=0.1,
+                                    value=1.2, min_value=0.0, max_value=2.6, step=0.1,
                                     disabled=j_law != "curved", key="j_cs")
     j_curve_file = jc13.file_uploader(
         "Импорт кривой T из GeoJSON", type=["geojson", "json"],

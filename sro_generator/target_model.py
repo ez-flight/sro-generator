@@ -166,8 +166,8 @@ class SpatialModelParams:
     line_sigma_m: float = 300.0
     curve_bend_m: float = 4_000.0
     curve_width_m: float = 1_000.0
-    curve_correlation_m: float = 4_000.0
-    curve_sinuosity: float = 2.0
+    curve_correlation_m: float = 8_000.0
+    curve_sinuosity: float = 1.2
     curve_control_points: int = 9
     curve_smoothing_iterations: int = 4
 
