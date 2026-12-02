@@ -64,6 +64,8 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
+import shapely
+from shapely.errors import GEOSException
 from shapely.geometry import GeometryCollection
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
@@ -75,6 +77,7 @@ from .generator import generate_scenario
 
 __all__ = [
     "MonteCarloParams",
+    "safe_intersection", "safe_union",
     "run_monte_carlo_study", "run_monte_carlo_experiment",
     "compute_running_stats", "required_experiments_for_precision",
     "convergence_assessment",
@@ -162,6 +165,29 @@ def _cov_fraction(union: BaseGeometry, total: float) -> float:
     return min(max(v, 0.0), 1.0)
 
 
+# Редкие вырожденные конфигурации (почти касающиеся рёбра полигонов) роняют
+# overlay-операции GEOS («Unable to determine overlay result geometry
+# dimension»). Повтор с привязкой координат к сетке 1e-6 м устраняет сбой,
+# не влияя на результат в масштабе сценария (метры, точность ~нанометры).
+_OVERLAY_GRID_SIZE = 1e-6
+
+
+def safe_intersection(a: BaseGeometry, b: BaseGeometry) -> BaseGeometry:
+    """a ∩ b с фолбэком на grid-snapping при сбое overlay GEOS."""
+    try:
+        return a.intersection(b)
+    except GEOSException:
+        return shapely.intersection(a, b, grid_size=_OVERLAY_GRID_SIZE)
+
+
+def safe_union(a: BaseGeometry, b: BaseGeometry) -> BaseGeometry:
+    """a ∪ b с фолбэком на grid-snapping при сбое overlay GEOS."""
+    try:
+        return a.union(b)
+    except GEOSException:
+        return shapely.union(a, b, grid_size=_OVERLAY_GRID_SIZE)
+
+
 def _combined_gain(
     idx: int,
     cand_district: list[BaseGeometry],
@@ -178,10 +204,10 @@ def _combined_gain(
     Комбинированная полнота = 0.5 · (доля покрытия района ∪ кадров + доля покрытия
     скрытых объектов ∪ кадров). Без скрытых объектов — только район.
     """
-    inter_d = cand_district[idx].intersection(union_district).area if not union_district.is_empty else 0.0
+    inter_d = safe_intersection(cand_district[idx], union_district).area if not union_district.is_empty else 0.0
     gain = (area_district[idx] - inter_d) / district_area
     if cand_hidden is not None and hidden_area > 0.0:
-        inter_h = cand_hidden[idx].intersection(union_hidden).area if not union_hidden.is_empty else 0.0
+        inter_h = safe_intersection(cand_hidden[idx], union_hidden).area if not union_hidden.is_empty else 0.0
         gain += (area_hidden[idx] - inter_h) / hidden_area
     return 0.5 * max(gain, 0.0)  # защита от численного шума
 
@@ -226,9 +252,9 @@ def _greedy_select(
             pos = _softmax_pick(gains, params.temperature, rng)
             idx = remaining.pop(pos)
             selected.append(idx)
-            union_d = cand_district[idx] if union_d.is_empty else union_d.union(cand_district[idx])
+            union_d = cand_district[idx] if union_d.is_empty else safe_union(union_d, cand_district[idx])
             if cand_hidden is not None:
-                union_h = cand_hidden[idx] if union_h.is_empty else union_h.union(cand_hidden[idx])
+                union_h = cand_hidden[idx] if union_h.is_empty else safe_union(union_h, cand_hidden[idx])
         return selected
 
     # greedy с ленивой очередью: начальная граница — прирост к пустому объединению
@@ -247,9 +273,9 @@ def _greedy_select(
                            union_d, union_h, district_area, hidden_area)
         if not heap or g >= -heap[0][0] - 1e-15:
             selected.append(idx)
-            union_d = cand_district[idx] if union_d.is_empty else union_d.union(cand_district[idx])
+            union_d = cand_district[idx] if union_d.is_empty else safe_union(union_d, cand_district[idx])
             if cand_hidden is not None:
-                union_h = cand_hidden[idx] if union_h.is_empty else union_h.union(cand_hidden[idx])
+                union_h = cand_hidden[idx] if union_h.is_empty else safe_union(union_h, cand_hidden[idx])
         else:
             heapq.heappush(heap, (-g, idx))
     return selected
@@ -305,10 +331,10 @@ def run_monte_carlo_experiment(
     hidden_area = float(hidden_union.area) if hidden_union is not None else 0.0
     optical_union = objects_union if hidden_union is None else objects_union.difference(hidden_union)
 
-    cand_district = [f.geometry.intersection(district) for f in scenario.frames]
+    cand_district = [safe_intersection(f.geometry, district) for f in scenario.frames]
     area_district = [g.area for g in cand_district]
     if hidden_union is not None:
-        cand_hidden = [f.geometry.intersection(hidden_union) for f in scenario.frames]
+        cand_hidden = [safe_intersection(f.geometry, hidden_union) for f in scenario.frames]
         area_hidden = [g.area for g in cand_hidden]
     else:
         cand_hidden = None
@@ -324,11 +350,11 @@ def run_monte_carlo_experiment(
     union_frames_d: BaseGeometry = GeometryCollection()
     union_frames_h: BaseGeometry = GeometryCollection()
     for idx in selected:
-        union_frames_d = cand_district[idx] if union_frames_d.is_empty else union_frames_d.union(cand_district[idx])
+        union_frames_d = cand_district[idx] if union_frames_d.is_empty else safe_union(union_frames_d, cand_district[idx])
         if cand_hidden is not None:
-            union_frames_h = cand_hidden[idx] if union_frames_h.is_empty else union_frames_h.union(cand_hidden[idx])
+            union_frames_h = cand_hidden[idx] if union_frames_h.is_empty else safe_union(union_frames_h, cand_hidden[idx])
 
-    final_union = optical_union if union_frames_d.is_empty else optical_union.union(union_frames_d)
+    final_union = optical_union if union_frames_d.is_empty else safe_union(optical_union, union_frames_d)
     geometric = _cov_fraction(final_union, district_area)
     hidden_coverage = (_cov_fraction(union_frames_h, hidden_area)
                        if hidden_union is not None and hidden_area > 0.0 else math.nan)

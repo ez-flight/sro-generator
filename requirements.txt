@@ -5,3 +5,8 @@ pydantic>=2.0
 matplotlib>=3.8
 streamlit>=1.30
 pytest>=8.0
+# орбитально-радиолокационный модуль (интеграция plane_sar)
+scipy>=1.9,<1.16
+pyorbital>=1.7.0
+sgp4>=2.20.0
+pyyaml>=6.0

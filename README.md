@@ -1,17 +1,18 @@
-# SRO Generator 2.5
+# SRO Generator 3.0
 
 Программа создаёт синтетическую модель прямоугольного района съёмки со случайно
 расположенными площадными объектами и моделирует досъёмку объектов, недоступных
-оптическим системам (например, из-за облачности), средствами РСА ДЗЗ.
-Генерируется только геометрия и атрибуты сценария — не радиолокационные
-изображения, не орбитальная динамика и не расписание съёмки.
+оптическим системам (например, из-за облачности), средствами РСА ДЗЗ — от
+геометрических кадров-кандидатов до **орбитально достижимого плана съёмки**
+(интегрированный модуль plane_sar: синтетические TLE, SGP4, окна допустимости,
+планировщик кадров группировки КА).
 
-Версия пакета: **2.7.0** (см. CHANGELOG.md, MIGRATION-1.0-TO-1.1.md, BENCHMARK-1.1.md,
+Версия пакета: **3.0.0** (см. CHANGELOG.md, MIGRATION-1.0-TO-1.1.md, BENCHMARK-1.1.md,
 CONVERGENCE-ANALYSIS.md, MONTE-CARLO-CONVERGENCE.md, CLOUD-COVERAGE-ANALYSIS.md,
 TARGET-OBJECT-DISTRIBUTION.md, TARGET-OBJECT-STATISTICS.md, JOINT-SPATIAL-MODEL.md,
-CURVED-LINE-STATISTICS.md, AR2-MEANDER-MODEL.md).
+CURVED-LINE-STATISTICS.md, AR2-MEANDER-MODEL.md, ORBITAL-INTEGRATION.md).
 
-## Интерфейс (пять вкладок)
+## Интерфейс (шесть вкладок)
 
 **«Генерация СРО»** — настройка района и случайных объектов, воспроизводимая
 генерация (seed), визуализация геометрии района, объектов, облачности
@@ -73,15 +74,34 @@ JOINT-SPATIAL-MODEL.md). Объекты T размещаются по любом
 Интерактивная карта имеет переключаемые слои района, препятствий, контуров
 объектов, видимой части и досъёмки; экспортируются GeoJSON-слои
 `district`, `objects`, `obstacles`, `reshoot`, `visible` и JSON-сводка —
-вход для дальнейшего планирования в `plane_sar`.
+вход для орбитального планирования во вкладке 6.
+
+**«Орбитальная модель РСА-досъёмки»** (3.0.0) — полный цикл досъёмки скрытой
+области с орбитальными ограничениями (модуль plane_sar, интегрирован как
+`sro_generator/orbital/`; отчёт ORBITAL-INTEGRATION.md). По построенной
+совместной модели: потенциальные геометрические кадры РСА (сетка над районом
+для каждого азимута пролёта) → орбитальная модель (группировка КА в ССО —
+плоскости × КА в плоскости, синтетические TLE, эфемериды SGP4, пролёты над
+районом, окна видимости и допустимости по углам визирования и отклонениям
+луча, бюджет времени пролёта, планировщик кадров `proposed_cluster`) →
+орбитально допустимые кадры с временами съёмки → полнота досъёмки C_U(k)
+жадным отбором с точным учётом перекрытий. Различаются потенциальная
+(все геометрические кадры) и орбитально достижимая полнота; настраиваются
+пресет КА (ICEYE-класс, «Обзор-Р», «Кондор-ФКА», «АИСТ-СТ»), состав
+группировки, эпоха и горизонт планирования, метод планировщика, размер кадра
+и азимуты. Карта допустимых кадров над U, кривые C_U(k), таблица плана
+(пролёт × кадр, углы), экспорт JSON/CSV/PNG.
 
 Исследовательские стенды — `benchmarks/convergence_analysis.py` (1.2.0),
 `benchmarks/monte_carlo_convergence.py` (1.3.0), `benchmarks/cloud_coverage_analysis.py`
 (1.3.0), `benchmarks/target_distribution_study.py` (2.1.0),
 `benchmarks/target_statistics_study.py` (2.2.0),
-`benchmarks/curved_line_statistics.py` (2.5.0); вычислительные
+`benchmarks/curved_line_statistics.py` (2.5.0),
+`benchmarks/chapter2_joint_study.py` (глава 2),
+`benchmarks/chapter3_orbital_study.py` (3.0.0, глава 3); вычислительные
 модули — `sro_generator/convergence.py`, `sro_generator/monte_carlo.py`,
-`sro_generator/target_model.py`, `sro_generator/joint_model.py`.
+`sro_generator/target_model.py`, `sro_generator/joint_model.py`,
+`sro_generator/orbital_reshoot.py`, `sro_generator/orbital/`.
 
 ## Установка
 

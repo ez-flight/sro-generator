@@ -72,6 +72,8 @@ from sro_generator.joint_model import (  # noqa: E402
 from sro_generator.monte_carlo import (  # noqa: E402
     MonteCarloParams,
     _greedy_select,
+    safe_intersection,
+    safe_union,
     classical_series,
     required_trials,
     t_crit,
@@ -215,7 +217,7 @@ def calibrate_clouds(q_target: float, district: Polygon, seed: int,
             obstacles = generate_target_objects(
                 obstacle_params_for(n), district, _rng(seed, retry, _OBSTACLE_SALT + adj))
             union = unary_union([o.geometry for o in obstacles.objects])
-            q_meas = float(union.intersection(district).area) / s_d
+            q_meas = float(safe_intersection(union, district).area) / s_d
             if best is None or abs(q_meas - q_target) < abs(best[1] - q_target):
                 best = (obstacles, q_meas, n, adj)
             if abs(q_meas - q_target) <= tol:
@@ -246,7 +248,7 @@ def build_frame_candidates(targets, district: Polygon):
         moved = Polygon([(x + cx, y + cy) for x, y in base.exterior.coords[:-1]])
         for az in FRAME_AZIMUTHS:
             geom = rotate(moved, az, origin=(cx, cy), use_radians=False)
-            frames.append(geom.intersection(district))
+            frames.append(safe_intersection(geom, district))
     return frames
 
 
@@ -283,7 +285,7 @@ def select_and_evaluate(cands_district, area_district, cands_u, area_u,
 
     record(0)
     for k, idx in enumerate(order[:k_max], start=1):
-        union_fu = cands_u[idx] if union_fu.is_empty else union_fu.union(cands_u[idx])
+        union_fu = cands_u[idx] if union_fu.is_empty else safe_union(union_fu, cands_u[idx])
         record(k)
     return order, curve
 
@@ -293,8 +295,8 @@ def evaluate_g_curve(cands_district, order, visible_union, district_area, k_max)
     g_vals = [float(visible_union.area) / district_area]
     union_fd: object = GeometryCollection()
     for k, idx in enumerate(order[:k_max], start=1):
-        union_fd = cands_district[idx] if union_fd.is_empty else union_fd.union(cands_district[idx])
-        g_vals.append(min(float(visible_union.union(union_fd).area) / district_area, 1.0))
+        union_fd = cands_district[idx] if union_fd.is_empty else safe_union(union_fd, cands_district[idx])
+        g_vals.append(min(float(safe_union(visible_union, union_fd).area) / district_area, 1.0))
     return g_vals
 
 
@@ -388,7 +390,7 @@ def run_scenario(task: dict) -> dict:
         cands_district = cands
         area_district = [float(g.area) for g in cands]
         if s_u > 0.0:
-            cands_u = [g.intersection(reshoot) for g in cands]
+            cands_u = [safe_intersection(g, reshoot) for g in cands]
             area_u = [float(g.area) for g in cands_u]
         else:
             cands_u = [GeometryCollection() for _ in cands]
@@ -465,7 +467,7 @@ def run_paired_scenario(task: dict) -> dict:
     for tag, geom_x in (("area", geom_a), ("binary", geom_b)):
         s_u = geom_x.area_reshoot_m2
         if s_u > 0.0:
-            cands_u = [g.intersection(geom_x.reshoot_union) for g in cands]
+            cands_u = [safe_intersection(g, geom_x.reshoot_union) for g in cands]
             area_u = [float(g.area) for g in cands_u]
         else:
             cands_u = [GeometryCollection() for _ in cands]
