@@ -95,16 +95,37 @@ JOINT-SPATIAL-MODEL.md). Объекты T размещаются по любом
 не менее чем на порог целостности θ. Карта допустимых кадров над U, кривые
 C_U(k)/C_obj(k), таблица плана (пролёт × кадр, углы), экспорт JSON/CSV/PNG.
 
+**«Сравнение стратегий досъёмки»** (3.2.0) — повторная оптическая съёмка
+против комбинированной системы ОЭС + РСА при временно изменчивой облачности
+(модуль `sro_generator/repeat_optical.py`, отчёт REPEAT-OPTICAL-STUDY.md).
+Каждая оптическая съёмка формирует калиброванную облачную маску Bᵢ (q,
+допуск ±0.03); остаточная скрытая область Uₘ = T ∩ B₁ ∩ … ∩ Bₘ, полнота
+P_опт(m) = 1 − S(Uₘ)/S(T). Временная корреляция облачности ρ ∈ [0, 1]:
+съёмка i ≥ 2 с вероятностью ρ повторяет устойчивое облачное поле
+(ρ = 0 — независимые, 0 < ρ < 1 — частично коррелированные, ρ = 1 —
+устойчивые поля); фактическая облачность и перекрытие масок (Жаккар)
+измеряются. Стратегии (парно, на одних сценариях и seed): A — только
+повторная ОЭС; B — одна ОЭС + РСА-досъёмка U₁; C — m повторных ОЭС + РСА
+остатка Uₘ (орбитально допустимые кадры планировщика plane_sar, кривые
+C_Uₘ(k) и P_итог(m,k) с точным учётом перекрытий, время достижения порогов
+по реальному расписанию пролётов). Графики P_опт(m), P_итог(k), остаточная
+скрытая область, минимальный ресурс для порогов 90/95 %, декомпозиция
+преимуществ стратегий, визуализация эволюции облачных масок; статистика
+M*/D̃/σ̃/ε(0.95) и экспорт CSV/JSON.
+
 Исследовательские стенды — `benchmarks/convergence_analysis.py` (1.2.0),
 `benchmarks/monte_carlo_convergence.py` (1.3.0), `benchmarks/cloud_coverage_analysis.py`
 (1.3.0), `benchmarks/target_distribution_study.py` (2.1.0),
 `benchmarks/target_statistics_study.py` (2.2.0),
 `benchmarks/curved_line_statistics.py` (2.5.0),
 `benchmarks/chapter2_joint_study.py` (глава 2),
-`benchmarks/chapter3_orbital_study.py` (3.0.0, глава 3); вычислительные
+`benchmarks/chapter3_orbital_study.py` (3.0.0, глава 3),
+`benchmarks/repeat_optical_study.py` (3.2.0, сравнение стратегий);
+вычислительные
 модули — `sro_generator/convergence.py`, `sro_generator/monte_carlo.py`,
 `sro_generator/target_model.py`, `sro_generator/joint_model.py`,
-`sro_generator/orbital_reshoot.py`, `sro_generator/orbital/`.
+`sro_generator/orbital_reshoot.py`, `sro_generator/repeat_optical.py`,
+`sro_generator/orbital/`.
 
 ## Установка
 

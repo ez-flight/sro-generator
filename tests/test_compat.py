@@ -32,7 +32,7 @@ def make_config(**overrides) -> ScenarioConfig:
 
 class TestVersion:
     def test_version_is_3_1_0(self):
-        assert sro_generator.__version__ == "3.1.0"
+        assert sro_generator.__version__ == "3.2.0"
 
 
 class TestLegacyConfig:
@@ -73,7 +73,7 @@ class TestCli:
         out_dir = tmp_path / "out"
         cli_main(["generate", "--config", str(cfg_path), "--output", str(out_dir)])
         report = json.loads((out_dir / "generation_report.json").read_text(encoding="utf-8"))
-        assert report["version"] == "3.1.0"
+        assert report["version"] == "3.2.0"
         assert report["placement_exact_checks_total"] > 0
         assert report["placement_tree_queries"] > 0
         assert report["checks"]["count_matches_config"]

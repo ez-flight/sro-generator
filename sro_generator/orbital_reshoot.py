@@ -286,7 +286,8 @@ def greedy_coverage_curve(
     k_max: int | None = None,
     objects: Sequence[BaseGeometry] | None = None,
     theta: float = 0.95,
-) -> list[dict]:
+    return_order: bool = False,
+):
     """Жадный отбор кадров по комбинированной цели 0.5·(район + целевая область).
 
     Возвращает кривую [{k, c_u, g, (c_obj)}] для k = 0..k_max: C_U(k) — доля
@@ -299,6 +300,10 @@ def greedy_coverage_curve(
     точке добавляется объектная полнота C_obj(k) — доля объектов, покрытых
     выбранными кадрами не менее чем на θ (``theta``): объект считается
     доснятым целиком, когда S(obj ∩ ∪кадров)/S(obj) ≥ θ.
+
+    При ``return_order=True`` возвращается пара ``(curve, order)``, где
+    ``order`` — список индексов кадров (по входным спискам) в порядке
+    жадного отбора; иначе возвращается только кривая (прежнее поведение).
     """
     n = len(cand_u)
     k_max = n if k_max is None else min(k_max, n)
@@ -314,6 +319,7 @@ def greedy_coverage_curve(
     obj_unions: list[BaseGeometry] = ([GeometryCollection() for _ in obj_geoms]
                                       if obj_geoms else [])
     remaining = list(range(n))
+    order: list[int] = []
     curve = [_point(0, union_u, union_d, visible_union, u_total, d_total,
                     obj_unions, obj_areas, theta)]
     while remaining and len(curve) <= k_max:
@@ -336,8 +342,11 @@ def greedy_coverage_curve(
                     obj_unions[j] = (inter if obj_unions[j].is_empty
                                      else safe_union(obj_unions[j], inter))
         remaining.remove(best_i)
+        order.append(best_i)
         curve.append(_point(len(curve), union_u, union_d, visible_union, u_total,
                             d_total, obj_unions, obj_areas, theta))
+    if return_order:
+        return curve, order
     return curve
 
 

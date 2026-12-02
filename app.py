@@ -287,10 +287,10 @@ def render_preview_cloud(scenario, hidden_flags, frames_selected, path, show_fra
     return path
 
 
-tab_gen, tab_stat, tab_model, tab_model_stat, tab_joint, tab_orb = st.tabs(
+tab_gen, tab_stat, tab_model, tab_model_stat, tab_joint, tab_orb, tab_cmp = st.tabs(
     ["Генерация СРО", "Статистическое исследование", "Модель объектов съёмки",
      "Статистическое исследование объектов съёмки", "Совместная модель района ДЗЗ",
-     "Орбитальная модель РСА-досъёмки"])
+     "Орбитальная модель РСА-досъёмки", "Сравнение стратегий досъёмки"])
 
 # ---------------------------------------------------------------------------
 # Вкладка 1. Генерация СРО
@@ -1514,3 +1514,245 @@ with tab_orb:
                 "группировки (SGP4, окна допустимости). Перекрытия кадров учитываются "
                 "объединениями GEOS — двойного счёта площадей нет."
             )
+
+
+# ---------------------------------------------------------------------------
+# Вкладка 7. Сравнение стратегий досъёмки
+# ---------------------------------------------------------------------------
+with tab_cmp:
+    st.subheader("Сравнение стратегий досъёмки: повторная ОЭС против ОЭС + РСА")
+    st.caption(
+        "Каждая оптическая съёмка формирует облачную маску Bᵢ с заданной долей "
+        "облачности q; после m повторных съёмок остаточная скрытая область "
+        "Uₘ = T ∩ B₁ ∩ … ∩ Bₘ, полнота P_опт(m) = 1 − S(Uₘ)/S(T). Временная "
+        "корреляция облачности ρ: съёмка i ≥ 2 с вероятностью ρ повторяет "
+        "устойчивое облачное поле (ρ = 0 — независимые поля, ρ = 1 — устойчивые). "
+        "Стратегии (парно, на одних сценариях): A — только повторная ОЭС; "
+        "B — одна ОЭС + РСА-досъёмка U₁; C — m повторных ОЭС + РСА остатка Uₘ. "
+        "РСА — орбитально допустимые кадры планировщика plane_sar (SGP4), "
+        "перекрытия кадров учитываются объединениями GEOS без двойного счёта."
+    )
+
+    from sro_generator import repeat_optical as ro
+    from sro_generator.target_model import TARGET_MODELS as _TM
+    from shapely.ops import unary_union
+    import math
+
+    cc1, cc2, cc3, cc4 = st.columns(4)
+    c_law = cc1.selectbox("Закон размещения объектов T", list(_TM),
+                          format_func=lambda m: {"uniform": "Равномерно-случайное",
+                                                 "cluster": "Групповое",
+                                                 "regular": "Регулярное",
+                                                 "linear": "Линейное",
+                                                 "curved": "Криволинейное"}[m],
+                          key="c_law")
+    c_q = cc2.selectbox("Облачность q", [0.2, 0.4, 0.6, 0.8], index=1, key="c_q")
+    c_rho = cc3.slider("Временная корреляция облачности ρ", 0.0, 1.0, 0.0, 0.1,
+                       key="c_rho")
+    c_seed = cc4.number_input("Seed", value=42, step=1, key="c_seed")
+    cc5, cc6, cc7 = st.columns(3)
+    c_mmax = cc5.number_input("Макс. число оптических съёмок m", value=10, min_value=1,
+                              max_value=15, step=1, key="c_mmax")
+    c_ntr = cc6.number_input("Число испытаний (сценариев)", value=10, min_value=1,
+                             max_value=200, step=1, key="c_ntr")
+    from sro_generator.orbital.sarplan.config import PRESETS as _CMP_PRESETS
+    c_preset = cc7.selectbox("КА / режим РСА", list(_CMP_PRESETS),
+                             format_func=lambda k: _CMP_PRESETS[k].name, key="c_preset")
+    st.caption(f"Режим облачности: **{ro.mode_for_rho(float(c_rho))}** "
+               f"(independent — независимые, correlated — частично коррелированные, "
+               f"persistent — устойчивые поля). Кадры РСА 5×5 км, азимуты "
+               f"{{30, 120, 210, 300}}°, 1 КА, горизонт 24 ч, k = 0…70.")
+
+    c_controls = (str(c_law), float(c_q), float(c_rho), int(c_seed), int(c_mmax),
+                  int(c_ntr), str(c_preset))
+    if st.session_state.get("c_controls") != c_controls:
+        if st.session_state.get("c_rows") is not None:
+            st.info("Параметры изменились. Нажмите «Выполнить сравнение стратегий».")
+        st.session_state["c_rows"] = None
+        st.session_state["c_controls"] = c_controls
+
+    if st.button("Выполнить сравнение стратегий", type="primary", key="c_run"):
+        st.session_state["c_rows"] = None
+        m_check = tuple(m for m in (1, 2, 3, 5, 10) if m <= int(c_mmax))
+        rows = []
+        prog = st.progress(0.0, text="Испытания…")
+        try:
+            for i in range(int(c_ntr)):
+                rows.append(ro.run_scenario({
+                    "law": str(c_law), "q": float(c_q), "rho": float(c_rho),
+                    "seed": int(c_seed) * 1000 + i, "rep": i,
+                    "m_max": int(c_mmax), "m_checkpoints": m_check,
+                    "k_checkpoints": (0, 5, 10, 20, 30, 50, 70),
+                    "with_orbital": True,
+                    "orbital": OrbitalParams(sensor_preset=str(c_preset)),
+                }))
+                prog.progress((i + 1) / int(c_ntr),
+                              text=f"Испытание {i + 1}/{int(c_ntr)}")
+        except PlacementError as exc:
+            st.error(f"Ошибка размещения: {exc}")
+            st.stop()
+        prog.empty()
+        st.session_state["c_rows"] = rows
+
+    c_rows = st.session_state.get("c_rows")
+    if c_rows:
+        ok_rows = [r for r in c_rows if r.get("status") == "ok"]
+        n_bad = sum(1 for r in c_rows if not r.get("invariants_ok", True))
+        m_check = tuple(m for m in (1, 2, 3, 5, 10) if m <= int(c_mmax))
+        ks = (0, 5, 10, 20, 30, 50, 70)
+
+        cm = st.columns(4)
+        cm[0].metric("Испытаний (ok)", f"{len(ok_rows)}/{len(c_rows)}")
+        cm[1].metric("P_опт(1), среднее",
+                     f"{np.mean([r['p_opt_m1'] for r in ok_rows]):.4f}")
+        cm[2].metric(f"P_опт({m_check[-1]}), среднее",
+                     f"{np.mean([r[f'p_opt_m{m_check[-1]}'] for r in ok_rows]):.4f}")
+        cm[3].metric("Нарушений инвариантов", f"{n_bad}")
+
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        fig, axes = plt.subplots(2, 2, figsize=(13, 9))
+
+        # 1. P_опт(m)
+        means = [ro.summarize_values([r[f"p_opt_m{m}"] for r in ok_rows])["m_star"]
+                 for m in m_check]
+        halves = [ro.summarize_values([r[f"p_opt_m{m}"] for r in ok_rows])["epsilon"]
+                  for m in m_check]
+        axes[0][0].errorbar(list(m_check), means, yerr=halves, marker="o", capsize=3)
+        axes[0][0].set_xlabel("число оптических съёмок m")
+        axes[0][0].set_ylabel("P_опт(m)")
+        axes[0][0].set_title("Стратегия A: повторная ОЭС (95%-й ДИ)")
+        axes[0][0].grid(True, alpha=0.3)
+
+        # 2. P_итог(k): B и C(m)
+        for m, color in zip(m_check, plt.cm.tab10.colors):
+            vals = [ro.summarize_values([r[f"C{m}_p_t_k{k}"] for r in ok_rows])["m_star"]
+                    for k in ks]
+            lab = "B: ОЭС(1) + РСА" if m == 1 else f"C: ОЭС({m}) + РСА"
+            axes[0][1].plot(ks, vals, marker="s", markersize=4, linewidth=1.4,
+                            color=color, label=lab)
+        axes[0][1].axhline(0.9, color="k", linestyle=":", linewidth=0.9)
+        axes[0][1].axhline(0.95, color="k", linestyle="--", linewidth=0.9)
+        axes[0][1].set_xlabel("бюджет РСА k (кадры)")
+        axes[0][1].set_ylabel("P_итог(m, k)")
+        axes[0][1].set_title("Стратегии B и C: полнота против бюджета РСА")
+        axes[0][1].legend(fontsize=8)
+        axes[0][1].grid(True, alpha=0.3)
+
+        # 3. Остаточная скрытая область S(Uₘ)/S(T)
+        hid = [ro.summarize_values([r[f"area_u_m{m}_km2"] for r in ok_rows])["m_star"]
+               for m in m_check]
+        hid_h = [ro.summarize_values([r[f"area_u_m{m}_km2"] for r in ok_rows])["epsilon"]
+                 for m in m_check]
+        axes[1][0].errorbar(list(m_check), hid, yerr=hid_h, marker="o", capsize=3,
+                            color="#d62728")
+        axes[1][0].set_xlabel("число оптических съёмок m")
+        axes[1][0].set_ylabel("S(Uₘ), км²")
+        axes[1][0].set_title("Остаточная скрытая область")
+        axes[1][0].grid(True, alpha=0.3)
+
+        # 4. Минимальный ресурс для порогов 90/95
+        labels, a_v, b_v, c_v = [], [], [], []
+        for gamma in (90, 95):
+            labels.append(f"A: m ({gamma}%)")
+            vals = [r[f"A_m_{gamma}"] for r in ok_rows if isinstance(r.get(f"A_m_{gamma}"), (int, float))]
+            a_v.append(np.mean(vals) if vals else math.nan)
+            labels.append(f"B: k ({gamma}%)")
+            vals = [r[f"B_k_{gamma}"] for r in ok_rows if isinstance(r.get(f"B_k_{gamma}"), (int, float))]
+            b_v.append(np.mean(vals) if vals else math.nan)
+            labels.append(f"C({m_check[-1]}): k ({gamma}%)")
+            vals = [r[f"C{m_check[-1]}_k_{gamma}"] for r in ok_rows
+                    if isinstance(r.get(f"C{m_check[-1]}_k_{gamma}"), (int, float))]
+            c_v.append(np.mean(vals) if vals else math.nan)
+        xpos = np.arange(len(labels))
+        axes[1][1].bar(xpos, [v if not math.isnan(v) else 0.0 for v in
+                              [a_v[0], b_v[0], c_v[0], a_v[1], b_v[1], c_v[1]]],
+                       color=["#1f77b4", "#ff7f0e", "#2ca02c"] * 2)
+        axes[1][1].set_xticks(xpos)
+        axes[1][1].set_xticklabels(labels, fontsize=8, rotation=20)
+        axes[1][1].set_ylabel("средний минимальный ресурс")
+        axes[1][1].set_title("Минимальный ресурс для порогов 90/95 %\n(0 — порог недостижим)")
+        axes[1][1].grid(True, alpha=0.3, axis="y")
+
+        fig.suptitle(f"{c_law}, q = {c_q}, ρ = {c_rho:g} ({ro.mode_for_rho(float(c_rho))}), "
+                     f"{len(ok_rows)} испытаний")
+        fig.tight_layout()
+        fig_path = "/tmp/sro_compare_strategies.png"
+        fig.savefig(fig_path, dpi=130)
+        plt.close(fig)
+        st.image(fig_path, caption="Сравнение стратегий досъёмки")
+
+        # вероятности достижения порогов и преимущества
+        st.subheader("Вероятности достижения порогов и ресурс")
+        tbl = []
+        for gamma in (90, 95):
+            row_t = {"порог": f"{gamma}%"}
+            vals = [r[f"A_m_{gamma}"] for r in ok_rows if isinstance(r.get(f"A_m_{gamma}"), (int, float))]
+            row_t["A: P(достижения)"] = f"{len(vals) / len(ok_rows):.2f}"
+            row_t["A: m среднее"] = f"{np.mean(vals):.1f}" if vals else "—"
+            vals = [r[f"B_k_{gamma}"] for r in ok_rows if isinstance(r.get(f"B_k_{gamma}"), (int, float))]
+            row_t["B: P(достижения)"] = f"{len(vals) / len(ok_rows):.2f}"
+            row_t["B: k среднее"] = f"{np.mean(vals):.1f}" if vals else "—"
+            vals = [r[f"B_time_h_{gamma}"] for r in ok_rows
+                    if isinstance(r.get(f"B_time_h_{gamma}"), (int, float))]
+            row_t["B: время, ч"] = f"{np.mean(vals):.1f}" if vals else "—"
+            vals = [r[f"C{m_check[-1]}_k_{gamma}"] for r in ok_rows
+                    if isinstance(r.get(f"C{m_check[-1]}_k_{gamma}"), (int, float))]
+            row_t[f"C({m_check[-1]}): P(достижения)"] = f"{len(vals) / len(ok_rows):.2f}"
+            row_t[f"C({m_check[-1]}): k среднее"] = f"{np.mean(vals):.1f}" if vals else "—"
+            tbl.append(row_t)
+        st.dataframe(pd.DataFrame(tbl))
+
+        adv_b = ro.summarize_values([r["advantage_B_over_optical_k30"] for r in ok_rows
+                                     if isinstance(r.get("advantage_B_over_optical_k30"), float)
+                                     and not math.isnan(r["advantage_B_over_optical_k30"])])
+        adv_c = ro.summarize_values(
+            [r[f"C{m_check[-1]}_p_t_k30"] - r["B_p_t_k30"] for r in ok_rows])
+        ca, cb = st.columns(2)
+        ca.metric("Вклад РСА (B − ОЭС(1)) при k = 30",
+                  f"{adv_b['m_star']:+.4f} ± {adv_b['epsilon']:.4f}")
+        cb.metric(f"Вклад повторной оптики (C({m_check[-1]}) − B) при k = 30",
+                  f"{adv_c['m_star']:+.4f} ± {adv_c['epsilon']:.4f}")
+
+        # визуализация изменения облачных масок (первый сценарий, без орбиты)
+        st.subheader("Изменение облачных масок между съёмками (сценарий 1)")
+        try:
+            district_c, _ = ro.research_district()
+            targets_c = generate_target_objects(
+                ro.research_target_params(str(c_law)), district_c,
+                ro._rng(int(c_seed) * 1000, 0, ro._TARGET_SALT))
+            tu_c = unary_union([o.geometry for o in targets_c.objects])
+            seq_c = ro.generate_mask_sequence(
+                ro.RepeatOpticalParams(q=float(c_q), rho=float(c_rho),
+                                       n_shots_max=int(c_mmax)),
+                district_c, ro._rng(int(c_seed) * 1000, 0, ro._CLOUD_SALT + ro._SEQ_SALT))
+            mask_png = "/tmp/sro_mask_evolution.png"
+            ro.render_mask_evolution(seq_c, district_c, tu_c, mask_png, max_panels=6)
+            st.image(mask_png, caption=f"Маски Bᵢ и остаточная область Uₘ; "
+                                       f"перекрытие масок (Жаккар) = {seq_c.jaccard_mean:.3f}, "
+                                       f"повторов устойчивого поля: {seq_c.n_reused}")
+        except Exception as exc:
+            st.warning(f"Визуализация масок не построена: {exc}")
+
+        cd1, cd2 = st.columns(2)
+        cd1.download_button(
+            "Скачать результаты испытаний (CSV)",
+            pd.DataFrame([{k: v for k, v in r.items()
+                           if not k.endswith("_curve") and k != "C_curves"}
+                          for r in c_rows]).to_csv(index=False).encode("utf-8"),
+            file_name="compare_strategies_runs.csv", mime="text/csv")
+        cd2.download_button(
+            "Скачать сводку (JSON)",
+            json.dumps({"params": {"law": str(c_law), "q": float(c_q), "rho": float(c_rho),
+                                   "n_trials": len(c_rows), "m_max": int(c_mmax)},
+                        "thresholds": tbl},
+                       ensure_ascii=False, indent=2),
+            file_name="compare_strategies_summary.json", mime="application/json")
+        st.caption(
+            "Все стратегии сравниваются парно на одних сценариях (общие seed объектов, "
+            "масок и кадров). Орбитальная допустимость кадров вычисляется планировщиком "
+            "plane_sar один раз на сценарий по области U₁ ⊇ Uₘ. Численные значения — "
+            "результаты моделирования, а не теоретические оценки."
+        )
