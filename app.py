@@ -1343,12 +1343,15 @@ def render_orbital_curves(res, path):
     ko = [r["k"] for r in res.curve_orb]
     ax.plot(ko, [r["c_u"] for r in res.curve_orb], "s-", ms=3,
             label="орбитально достижимая (допустимые кадры)")
+    if res.curve_orb and "c_obj" in res.curve_orb[0]:
+        ax.plot(ko, [r["c_obj"] for r in res.curve_orb], "^-", ms=3, color="tab:green",
+                label=f"объектная C_obj (θ = {res.theta:g})")
     ax.axhline(res.reachable_pot, color="tab:blue", ls=":", lw=1,
                label=f"потолок потенциальный {res.reachable_pot:.3f}")
     ax.axhline(res.reachable_orb, color="tab:orange", ls=":", lw=1,
                label=f"потолок орбитальный {res.reachable_orb:.3f}")
     ax.set_xlabel("число кадров k")
-    ax.set_ylabel("полнота досъёмки C_U(k)")
+    ax.set_ylabel("полнота досъёмки")
     ax.set_ylim(0.0, 1.02)
     ax.grid(alpha=0.3)
     ax.legend(fontsize=8)
@@ -1400,6 +1403,16 @@ with tab_orb:
                                       step=0.5, key="o_frame_km")
         o_azimuths = oc8.text_input("Азимуты пролётов, °", value="30, 120, 210, 300",
                                     key="o_azimuths")
+        oc9, oc10 = st.columns(2)
+        o_target = oc9.selectbox(
+            "Цель досъёмки",
+            ["hidden_area", "whole_objects"],
+            format_func=lambda m: {"hidden_area": "Скрытая область U = T ∩ B",
+                                   "whole_objects": "Объекты целиком (если скрыта "
+                                                    "хотя бы часть)"}[m],
+            key="o_target")
+        o_theta = oc10.slider("Порог целостности объекта θ", 0.5, 1.0, 0.95, 0.05,
+                              disabled=o_target != "whole_objects", key="o_theta")
 
         try:
             o_az_list = tuple(float(a) for a in o_azimuths.replace(";", ",").split(",")
@@ -1410,7 +1423,7 @@ with tab_orb:
 
         o_controls = (id(j_res), str(o_preset), int(o_planes), int(o_per_plane),
                       float(o_horizon), str(o_epoch), str(o_method), float(o_frame_km),
-                      o_az_list)
+                      o_az_list, str(o_target), float(o_theta))
         if st.session_state.get("o_controls") != o_controls:
             if st.session_state.get("o_result") is not None:
                 st.info("Параметры орбитального расчёта или совместная модель изменились. "
@@ -1435,7 +1448,8 @@ with tab_orb:
                             "допустимости, планировщик…"):
                 try:
                     o_result = run_orbital_reshoot(
-                        j_res, st.session_state["j_local"], o_params, o_frames_cfg)
+                        j_res, st.session_state["j_local"], o_params, o_frames_cfg,
+                        target_mode=str(o_target), theta=float(o_theta))
                 except ValueError as exc:
                     st.error(f"Ошибка расчёта: {exc}")
                     st.stop()
@@ -1454,6 +1468,14 @@ with tab_orb:
                 st.metric("Пролётов за горизонт", f"{o_sum['n_passes']}")
                 st.metric("Кадров-кандидатов (с U)", f"{o_sum['n_candidate_frames']}")
                 st.metric("Орбитально допустимых кадров", f"{o_sum['n_feasible_frames']}")
+                if o_sum["target_mode"] == "whole_objects":
+                    st.metric("Целевых объектов (скрыта часть)",
+                              f"{o_sum['n_target_objects']}")
+                    c_obj_last = next((p["c_obj"] for p in reversed(o_result.curve_orb)
+                                       if "c_obj" in p), None)
+                    if c_obj_last is not None:
+                        st.metric(f"Объектная полнота C_obj (θ = {o_sum['theta']:g})",
+                                  f"{c_obj_last:.4f}")
                 st.metric("Потенциальный потолок C_U", f"{o_sum['reachable_pot']:.4f}")
                 st.metric("Орбитальный потолок C_U", f"{o_sum['reachable_orb']:.4f}")
                 st.metric("Разрыв потенциал/орбита", f"{o_sum['orbit_gap']:.4f}")

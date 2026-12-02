@@ -150,3 +150,57 @@ class TestFullCycle:
         assert s["area_u_m2"] == 0.0
         assert s["n_feasible_frames"] == 0
         assert res.curve_orb[0]["c_u"] == 0.0
+
+
+class TestWholeObjectMode:
+    @pytest.fixture(scope="class")
+    def whole(self, joint, local):
+        return run_orbital_reshoot(joint, local, OrbitalParams(horizon_h=24.0),
+                                   target_mode="whole_objects", theta=0.95)
+
+    def test_bad_mode_and_theta(self, joint, local):
+        with pytest.raises(ValueError):
+            run_orbital_reshoot(joint, local, target_mode="nope")
+        with pytest.raises(ValueError):
+            run_orbital_reshoot(joint, local, target_mode="whole_objects", theta=0.0)
+        with pytest.raises(ValueError):
+            run_orbital_reshoot(joint, local, target_mode="whole_objects", theta=1.5)
+
+    def test_target_union_superset(self, joint, local, result, whole):
+        # U* ⊇ U: целевая область целых объектов не меньше скрытой области
+        assert whole.area_u_m2 >= result.area_u_m2 - 1e-6
+        assert whole.n_target_objects == result.n_target_objects > 0
+
+    def test_c_obj_curve(self, whole):
+        curve = whole.curve_orb
+        assert all("c_obj" in p for p in curve)
+        cobj = [p["c_obj"] for p in curve]
+        assert cobj[0] == 0.0
+        assert all(b >= a - 1e-12 for a, b in zip(cobj, cobj[1:]))
+        assert all(0.0 <= v <= 1.0 for v in cobj)
+        # потенциальная кривая тоже с c_obj; потолок c_obj потенциала = 1
+        # (сетка покрывает район ⇒ каждый объект покрывается целиком)
+        assert whole.curve_pot[-1]["c_obj"] == pytest.approx(1.0)
+
+    def test_no_c_obj_in_hidden_mode(self, result):
+        assert all("c_obj" not in p for p in result.curve_orb)
+
+    def test_summary_fields(self, whole):
+        s = whole.summary()
+        assert s["target_mode"] == "whole_objects"
+        assert s["theta"] == 0.95
+        assert s["n_target_objects"] > 0
+
+    def test_reproducible(self, joint, local, whole):
+        again = run_orbital_reshoot(joint, local, OrbitalParams(horizon_h=24.0),
+                                    target_mode="whole_objects", theta=0.95)
+        assert again.summary() == whole.summary()
+
+    def test_theta_effect(self, joint, local):
+        strict = run_orbital_reshoot(joint, local, OrbitalParams(horizon_h=24.0),
+                                     target_mode="whole_objects", theta=1.0)
+        loose = run_orbital_reshoot(joint, local, OrbitalParams(horizon_h=24.0),
+                                    target_mode="whole_objects", theta=0.8)
+        # более мягкий порог не может дать меньшую объектную полноту ни на одном k
+        for p_s, p_l in zip(strict.curve_orb, loose.curve_orb):
+            assert p_l["c_obj"] >= p_s["c_obj"] - 1e-12

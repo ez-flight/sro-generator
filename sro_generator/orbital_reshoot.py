@@ -50,6 +50,11 @@ from .orbital.sarplan.criterion import CoverageModel, Element, Frame
 from .orbital.sarplan.planner import PlanParams, plan_pass, plan_to_rows
 
 __all__ = [
+    "TARGET_HIDDEN_AREA",
+    "TARGET_WHOLE_OBJECTS",
+    "TARGET_MODES",
+    "affected_objects",
+    "target_union_for",
     "OrbitalParams",
     "GeometricFrameParams",
     "CandidateFrame",
@@ -59,7 +64,11 @@ __all__ = [
     "greedy_coverage_curve",
 ]
 
-_MIN_COVER = 1e-9  # доля скрытой области объекта в кадре ниже — связь не учитывается
+_MIN_COVER = 1e-9  # доля целевой области объекта в кадре ниже — связь не учитывается
+
+TARGET_HIDDEN_AREA = "hidden_area"      # цель — только скрытая область U = T ∩ B
+TARGET_WHOLE_OBJECTS = "whole_objects"  # цель — объекты целиком, если скрыта хотя бы их часть
+TARGET_MODES = (TARGET_HIDDEN_AREA, TARGET_WHOLE_OBJECTS)
 
 
 @dataclass(frozen=True)
@@ -172,6 +181,9 @@ class OrbitalReshootResult:
     reachable_orb: float         # потолок C_U по орбитально допустимым
     area_u_m2: float
     district_area_m2: float
+    target_mode: str = TARGET_HIDDEN_AREA
+    theta: float = 0.95
+    n_target_objects: int = 0
     visible_union: BaseGeometry = field(repr=False, default=None)
     frame_union_pot: BaseGeometry = field(repr=False, default=None)
     frame_union_orb: BaseGeometry = field(repr=False, default=None)
@@ -191,6 +203,9 @@ class OrbitalReshootResult:
             "n_passes": self.n_passes,
             "n_candidate_frames": len(self.frames),
             "n_feasible_frames": n_feasible,
+            "target_mode": self.target_mode,
+            "theta": self.theta,
+            "n_target_objects": self.n_target_objects,
             "area_u_m2": self.area_u_m2,
             "p_skr": self.joint.geometry.p_skr,
             "p_opt": self.joint.geometry.p_opt,
@@ -269,13 +284,21 @@ def greedy_coverage_curve(
     district_area_m2: float,
     visible_union: BaseGeometry,
     k_max: int | None = None,
+    objects: Sequence[BaseGeometry] | None = None,
+    theta: float = 0.95,
 ) -> list[dict]:
-    """Жадный отбор кадров по комбинированной цели 0.5·(район + U).
+    """Жадный отбор кадров по комбинированной цели 0.5·(район + целевая область).
 
-    Возвращает кривую [{k, c_u, g}] для k = 0..k_max: C_U(k) — доля скрытой
-    области U, покрытая объединением выбранных кадров; G(k) — итоговая
-    геометрическая полнота района 0.5·(покрытие района ∪ кадров + C_U(k)).
-    Перекрытия кадров не считаются дважды (только объединения).
+    Возвращает кривую [{k, c_u, g, (c_obj)}] для k = 0..k_max: C_U(k) — доля
+    целевой области (U или U* — см. ``target_mode``), покрытая объединением
+    выбранных кадров; G(k) — итоговая геометрическая полнота района
+    0.5·(покрытие района ∪ кадров + C_U(k)). Перекрытия кадров не считаются
+    дважды (только объединения).
+
+    Если передан список ``objects`` (полигоны целевых объектов), в каждой
+    точке добавляется объектная полнота C_obj(k) — доля объектов, покрытых
+    выбранными кадрами не менее чем на θ (``theta``): объект считается
+    доснятым целиком, когда S(obj ∩ ∪кадров)/S(obj) ≥ θ.
     """
     n = len(cand_u)
     k_max = n if k_max is None else min(k_max, n)
@@ -283,11 +306,16 @@ def greedy_coverage_curve(
     d_total = max(district_area_m2, 1e-12)
     area_u = [g.area for g in cand_u]
     area_d = [g.area for g in cand_d]
+    obj_geoms = list(objects) if objects else None
+    obj_areas = [g.area for g in obj_geoms] if obj_geoms else None
 
     union_u: BaseGeometry = GeometryCollection()
     union_d: BaseGeometry = GeometryCollection()
+    obj_unions: list[BaseGeometry] = ([GeometryCollection() for _ in obj_geoms]
+                                      if obj_geoms else [])
     remaining = list(range(n))
-    curve = [_point(0, union_u, union_d, visible_union, u_total, d_total)]
+    curve = [_point(0, union_u, union_d, visible_union, u_total, d_total,
+                    obj_unions, obj_areas, theta)]
     while remaining and len(curve) <= k_max:
         best_i, best_gain = None, 0.0
         for i in remaining:
@@ -298,14 +326,23 @@ def greedy_coverage_curve(
                 best_i, best_gain = i, gain
         if best_i is None:
             break
-        union_u = cand_u[best_i] if union_u.is_empty else safe_union(union_u, cand_u[best_i])
+        added = cand_u[best_i]
+        union_u = added if union_u.is_empty else safe_union(union_u, added)
         union_d = cand_d[best_i] if union_d.is_empty else safe_union(union_d, cand_d[best_i])
+        if obj_geoms:
+            for j, og in enumerate(obj_geoms):
+                inter = safe_intersection(added, og)
+                if not inter.is_empty:
+                    obj_unions[j] = (inter if obj_unions[j].is_empty
+                                     else safe_union(obj_unions[j], inter))
         remaining.remove(best_i)
-        curve.append(_point(len(curve), union_u, union_d, visible_union, u_total, d_total))
+        curve.append(_point(len(curve), union_u, union_d, visible_union, u_total,
+                            d_total, obj_unions, obj_areas, theta))
     return curve
 
 
-def _point(k, union_u, union_d, visible_union, u_total, d_total) -> dict:
+def _point(k, union_u, union_d, visible_union, u_total, d_total,
+           obj_unions=None, obj_areas=None, theta=0.95) -> dict:
     c_u = min(max((union_u.area if not union_u.is_empty else 0.0) / u_total, 0.0), 1.0)
     if visible_union is None or visible_union.is_empty:
         covered_d = 0.0
@@ -314,38 +351,75 @@ def _point(k, union_u, union_d, visible_union, u_total, d_total) -> dict:
     else:
         covered_d = safe_union(visible_union, union_d).area
     g = min(max(0.5 * (covered_d / d_total + c_u), 0.0), 1.0)
-    return {"k": k, "c_u": c_u, "g": g}
+    point = {"k": k, "c_u": c_u, "g": g}
+    if obj_unions is not None and obj_areas:
+        done = sum(
+            1 for u, a in zip(obj_unions, obj_areas)
+            if a > 0.0 and (u.area if not u.is_empty else 0.0) / a >= theta - 1e-12
+        )
+        point["c_obj"] = done / len(obj_areas)
+    return point
 
 
 # ---------------------------------------------------------------------------
 # Полный цикл
 # ---------------------------------------------------------------------------
 
-def _build_elements_frames(
-    joint: JointModelResult,
-    frames: list[CandidateFrame],
-) -> tuple[list[Element], list[Frame]]:
-    """Элементы СРО = объекты со скрытой частью; связи c_{i,k} = S(кадр ∩ obj ∩ B)/S(obj ∩ B)."""
-    reshoot = joint.geometry.reshoot_union
-    elements: list[Element] = []
-    hidden_geoms: dict[str, BaseGeometry] = {}
+def affected_objects(joint: JointModelResult) -> list:
+    """Объекты T со скрытой частью (hidden_area > 0) — цели досъёмки."""
+    out = []
     for row in joint.geometry.per_object:
         if row["hidden_area_m2"] <= 0.0:
             continue
         obj = next(o for o in joint.targets.objects if o.object_id == row["object_id"])
-        hidden = safe_intersection(obj.geometry, reshoot)
-        if hidden.area <= 0.0:
-            continue
-        elements.append(Element(row["object_id"], "area", 1.0))
-        hidden_geoms[row["object_id"]] = hidden
+        out.append(obj)
+    return out
+
+
+def target_union_for(joint: JointModelResult, target_mode: str) -> BaseGeometry:
+    """Целевая область досъёмки: U = T ∩ B (hidden_area) или объединение
+    целых объектов со скрытой частью U* (whole_objects), U* ⊇ U."""
+    if target_mode == TARGET_HIDDEN_AREA:
+        return joint.geometry.reshoot_union
+    objs = affected_objects(joint)
+    if not objs:
+        return GeometryCollection()
+    union: BaseGeometry = objs[0].geometry
+    for o in objs[1:]:
+        union = safe_union(union, o.geometry)
+    return union
+
+
+def _build_elements_frames(
+    joint: JointModelResult,
+    frames: list[CandidateFrame],
+    target_mode: str = TARGET_HIDDEN_AREA,
+) -> tuple[list[Element], list[Frame]]:
+    """Элементы СРО = объекты со скрытой частью.
+
+    hidden_area: связи c_{i,k} = S(кадр ∩ obj ∩ B)/S(obj ∩ B) — цель скрытые куски;
+    whole_objects: c_{i,k} = S(кадр ∩ obj)/S(obj) — цель объект целиком
+    (критерий насыщения plane_sar: элемент закрыт при Σc → 1).
+    """
+    elements: list[Element] = []
+    target_geoms: dict[str, BaseGeometry] = {}
+    for obj in affected_objects(joint):
+        if target_mode == TARGET_WHOLE_OBJECTS:
+            tg = obj.geometry
+        else:
+            tg = safe_intersection(obj.geometry, joint.geometry.reshoot_union)
+            if tg.area <= 0.0:
+                continue
+        elements.append(Element(obj.object_id, "area", 1.0))
+        target_geoms[obj.object_id] = tg
     frames_out: list[Frame] = []
     for cf in frames:
         if cf.area_u_m2 <= 0.0:
             continue
         cover: dict[str, float] = {}
-        for eid, hg in hidden_geoms.items():
-            inter = safe_intersection(cf.geometry, hg).area
-            frac = inter / hg.area
+        for eid, tg in target_geoms.items():
+            inter = safe_intersection(cf.geometry, tg).area
+            frac = inter / tg.area
             if frac > _MIN_COVER:
                 cover[eid] = float(min(frac, 1.0))
         if cover:
@@ -359,27 +433,37 @@ def run_orbital_reshoot(
     orbital: OrbitalParams | None = None,
     frames_cfg: GeometricFrameParams | None = None,
     k_checkpoints: Sequence[int] = (0, 5, 10, 20, 30, 50, 70),
+    target_mode: str = TARGET_HIDDEN_AREA,
+    theta: float = 0.95,
 ) -> OrbitalReshootResult:
-    """Полный цикл: скрытая область → потенциальные кадры → орбитальная
+    """Полный цикл: целевая область → потенциальные кадры → орбитальная
     модель → орбитально допустимые кадры → полнота досъёмки.
 
-    Все входные данные детерминированы (совместная модель — по seed,
-    орбитальная часть — эпохой и элементами орбит); функция не использует
-    глобальное состояние и воспроизводима.
+    ``target_mode``: ``hidden_area`` — цель скрытая область U = T ∩ B;
+    ``whole_objects`` — объекты целиком, если скрыта хотя бы их часть
+    (целевая область U* = ∪{obj: скрытая часть > 0} ⊇ U; дополнительно
+    считается объектная полнота C_obj(k) — доля целевых объектов,
+    покрытых не менее чем на ``theta``). Все входные данные
+    детерминированы; функция не использует глобальное состояние и
+    воспроизводима.
     """
+    if target_mode not in TARGET_MODES:
+        raise ValueError(f"orbital_reshoot: target_mode должен быть одним из {TARGET_MODES}.")
+    if not (0.0 < theta <= 1.0):
+        raise ValueError("orbital_reshoot: порог целостности theta должен быть в (0, 1].")
     orbital = orbital or OrbitalParams()
     frames_cfg = frames_cfg or GeometricFrameParams()
     district = joint.district
     district_area = float(district.area)
-    reshoot = joint.geometry.reshoot_union
-    area_u = float(joint.geometry.area_reshoot_m2)
+    target_union = target_union_for(joint, target_mode)
+    area_u = float(target_union.area)
     visible_union = joint.geometry.visible_union
 
-    # 1–2. Потенциальные геометрические кадры
-    frames = build_candidate_frames(district, local, reshoot, frames_cfg)
+    # 1–2. Потенциальные геометрические кадры (сетка против целевой области)
+    frames = build_candidate_frames(district, local, target_union, frames_cfg)
 
     # 3. Орбитальная модель plane_sar: группировка, пролёты, окна, планировщик
-    elements, sar_frames = _build_elements_frames(joint, frames)
+    elements, sar_frames = _build_elements_frames(joint, frames, target_mode)
     center_lon, center_lat = local.to_lonlat(
         district.centroid.x, district.centroid.y)
     sensor = orbital.sensor
@@ -434,11 +518,13 @@ def run_orbital_reshoot(
     cand_u_orb = [cf.geom_u for cf in feas]
     cand_d_orb = [cf.geom_d for cf in feas]
     k_max = max(k_checkpoints) if k_checkpoints else None
+    obj_geoms = ([o.geometry for o in affected_objects(joint)]
+                 if target_mode == TARGET_WHOLE_OBJECTS else None)
 
     curve_pot = greedy_coverage_curve(cand_u_pot, cand_d_pot, area_u, district_area,
-                                      visible_union, k_max)
+                                      visible_union, k_max, obj_geoms, theta)
     curve_orb = greedy_coverage_curve(cand_u_orb, cand_d_orb, area_u, district_area,
-                                      visible_union, k_max)
+                                      visible_union, k_max, obj_geoms, theta)
     union_pot: BaseGeometry = GeometryCollection()
     for g in cand_u_pot:
         union_pot = g if union_pot.is_empty else safe_union(union_pot, g)
@@ -471,6 +557,9 @@ def run_orbital_reshoot(
         reachable_orb=float(reachable_orb),
         area_u_m2=area_u,
         district_area_m2=district_area,
+        target_mode=target_mode,
+        theta=float(theta),
+        n_target_objects=len(elements),
         visible_union=visible_union,
         frame_union_pot=union_pot,
         frame_union_orb=union_orb,
