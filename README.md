@@ -7,7 +7,7 @@
 (интегрированный модуль plane_sar: синтетические TLE, SGP4, окна допустимости,
 планировщик кадров группировки КА).
 
-Версия пакета: **3.0.0** (см. CHANGELOG.md, MIGRATION-1.0-TO-1.1.md, BENCHMARK-1.1.md,
+Версия пакета: **3.3.0** (см. CHANGELOG.md, MIGRATION-1.0-TO-1.1.md, BENCHMARK-1.1.md,
 CONVERGENCE-ANALYSIS.md, MONTE-CARLO-CONVERGENCE.md, CLOUD-COVERAGE-ANALYSIS.md,
 TARGET-OBJECT-DISTRIBUTION.md, TARGET-OBJECT-STATISTICS.md, JOINT-SPATIAL-MODEL.md,
 CURVED-LINE-STATISTICS.md, AR2-MEANDER-MODEL.md, ORBITAL-INTEGRATION.md).
@@ -113,6 +113,22 @@ C_Uₘ(k) и P_итог(m,k) с точным учётом перекрытий, 
 преимуществ стратегий, визуализация эволюции облачных масок; статистика
 M*/D̃/σ̃/ε(0.95) и экспорт CSV/JSON.
 
+Блок **«Оптические помехи»** той же вкладки (3.3.0, модуль
+`sro_generator/optical_effects.py`, отчёт OPTICAL-EFFECTS.md) добавляет
+непрерывное поле качества наблюдения
+Q_i(x) = Q_cloud·Q_atm·Q_cshadow·Q_tshadow·Q_glint ∈ [0, 1] и бинарную
+пригодность A_i = 1[Q_i ≥ Q_min]: тонкая облачность/туман/дым
+(Q_atm = e^{−τ(x)}, гауссовы пятна τ, устойчивость ρ_atm), тени от облаков
+(смещение полей против Солнца на d = h·tan z), тени синтетического рельефа
+(сумма гауссовых форм + уклон, генерируется один раз на сценарий по seed;
+тени — трассировкой солнечного луча, DEM не требуется) и солнечные блики
+на воде (Q = 1 − γ·exp(−θ²/2σ²) над маской воды; без маски/Солнца/геометрии
+КА эффект отключается с фиксацией причины). Видимая область
+V_m = T ∩ ⋃{x: Q_i ≥ Q_min}, P_опт(m) = S(V_m)/S(T); остаток U_m идёт в
+прежний конвейер plane_sar (стратегии A/B/C). Анализ поля Q и маски A
+раздельный (q_mean/a_frac в CSV); графики P_опт(m) с контролем без помех,
+P_итог(m, k), карта Q-слоёв и рельефа.
+
 Исследовательские стенды — `benchmarks/convergence_analysis.py` (1.2.0),
 `benchmarks/monte_carlo_convergence.py` (1.3.0), `benchmarks/cloud_coverage_analysis.py`
 (1.3.0), `benchmarks/target_distribution_study.py` (2.1.0),
@@ -120,11 +136,13 @@ M*/D̃/σ̃/ε(0.95) и экспорт CSV/JSON.
 `benchmarks/curved_line_statistics.py` (2.5.0),
 `benchmarks/chapter2_joint_study.py` (глава 2),
 `benchmarks/chapter3_orbital_study.py` (3.0.0, глава 3),
-`benchmarks/repeat_optical_study.py` (3.2.0, сравнение стратегий);
+`benchmarks/repeat_optical_study.py` (3.2.0, сравнение стратегий),
+`benchmarks/optical_effects_study.py` (3.3.0, оптические помехи Э1/Э2);
 вычислительные
 модули — `sro_generator/convergence.py`, `sro_generator/monte_carlo.py`,
 `sro_generator/target_model.py`, `sro_generator/joint_model.py`,
 `sro_generator/orbital_reshoot.py`, `sro_generator/repeat_optical.py`,
+`sro_generator/optical_effects.py`,
 `sro_generator/orbital/`.
 
 ## Установка

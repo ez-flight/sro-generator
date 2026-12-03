@@ -1756,3 +1756,252 @@ with tab_cmp:
             "plane_sar один раз на сценарий по области U₁ ⊇ Uₘ. Численные значения — "
             "результаты моделирования, а не теоретические оценки."
         )
+
+    # ------------------------------------------------------------------
+    # Оптические помехи (версия 3.3.0): тонкая облачность/туман/дым, тени
+    # облаков и синтетического рельефа, блики на воде. Сплошная облачность —
+    # прежняя модель выше (не изменена).
+    # ------------------------------------------------------------------
+    from sro_generator import optical_effects as oe
+
+    with st.expander("Оптические помехи: тонкая облачность, тени, блики (Q-модель)"):
+        st.caption(
+            "Качество наблюдения Q_i(x) = Q_cloud·Q_atm·Q_shadow·Q_glint ∈ [0, 1]; "
+            "пиксель пригоден при Q_i ≥ Q_min. V_m = T ∩ ⋃{x: Q_i ≥ Q_min}, "
+            "P_опт(m) = S(V_m)/S(T). Тени облаков — смещение полей против Солнца на "
+            "d = h·tan(z); рельеф — синтетическая сумма гауссовых форм + уклон "
+            "(генерируется один раз на сценарий по seed), тени — трассировкой "
+            "солнечного луча; блики — зеркальное отражение Солнца, только над водой. "
+            "Без параметров Солнца/воды/КА соответствующий эффект отключается "
+            "(причина фиксируется в результатах)."
+        )
+        fx1, fx2, fx3, fx4 = st.columns(4)
+        fx_atm = fx1.checkbox("Тонкая облачность/туман/дым", value=False, key="fx_atm")
+        fx_csh = fx2.checkbox("Тени от облаков", value=False, key="fx_csh")
+        fx_tsh = fx3.checkbox("Тени рельефа", value=False, key="fx_tsh")
+        fx_glint = fx4.checkbox("Блики на воде", value=False, key="fx_glint")
+        fx5, fx6, fx7, fx8 = st.columns(4)
+        fx_qmin = fx5.slider("Порог пригодности Q_min", 0.1, 1.0, 0.5, 0.05, key="fx_qmin")
+        fx_sun_az = fx6.slider("Азимут Солнца, °", 0.0, 359.0, 135.0, 5.0, key="fx_sun_az")
+        fx_sun_el = fx7.slider("Высота Солнца, °", 5.0, 85.0, 35.0, 5.0, key="fx_sun_el")
+        fx_tau = fx8.slider("Интенсивность атмосферы τ, ×", 0.5, 3.0, 1.0, 0.5,
+                            key="fx_tau")
+        fx9, fx10, fx11, fx12 = st.columns(4)
+        fx_rho_atm = fx9.slider("Устойчивость атмосферы ρ_atm", 0.0, 1.0, 0.0, 0.1,
+                                key="fx_rho_atm")
+        fx_ampl = fx10.slider("Высота форм рельефа, м", 200, 2000, 800, 100,
+                              key="fx_ampl")
+        fx_gamma = fx11.slider("Глубина блика γ", 0.0, 1.0, 0.6, 0.1, key="fx_gamma")
+        fx_water_mode = fx12.selectbox("Маска воды", ["синтетическая", "GeoJSON-файл",
+                                                      "нет (блики выкл.)"], key="fx_water")
+        fx_water_file = None
+        if fx_water_mode == "GeoJSON-файл":
+            fx_water_file = st.file_uploader("Маска воды (GeoJSON, WGS 84, Polygon)",
+                                             type=["geojson", "json"], key="fx_water_file")
+        need_sun = fx_csh or fx_tsh or fx_glint
+        fx_controls = (fx_atm, fx_csh, fx_tsh, fx_glint, float(fx_qmin),
+                       float(fx_sun_az), float(fx_sun_el), float(fx_tau),
+                       float(fx_rho_atm), int(fx_ampl), float(fx_gamma),
+                       str(fx_water_mode),
+                       fx_water_file.getvalue() if fx_water_file is not None else None)
+        if st.session_state.get("fx_controls") != fx_controls:
+            if st.session_state.get("fx_rows") is not None:
+                st.info("Параметры помех изменились. Нажмите «Выполнить с помехами».")
+            st.session_state["fx_rows"] = None
+            st.session_state["fx_controls"] = fx_controls
+
+        if st.button("Выполнить с помехами", type="primary", key="fx_run"):
+            st.session_state["fx_rows"] = None
+            st.session_state["fx_scn"] = None
+            district_fx, local_fx = ro.research_district()
+            sun_fx = oe.SunGeometry(float(fx_sun_az), float(fx_sun_el)) if need_sun else None
+            water_fx = None
+            if fx_glint:
+                if fx_water_mode == "GeoJSON-файл" and fx_water_file is not None:
+                    from shapely.geometry import Polygon as _ShpPolygon
+                    from shapely.geometry import shape as _shape
+                    gj = json.loads(fx_water_file.getvalue().decode("utf-8"))
+                    feats = gj.get("features", [gj])
+                    polys = []
+                    for ft in feats:
+                        g = _shape(ft["geometry"] if ft.get("type") == "Feature" else ft)
+                        parts = [g] if g.geom_type == "Polygon" else list(g.geoms)
+                        for p in parts:
+                            xs, ys = zip(*[local_fx.to_xy(x, y) for x, y in p.exterior.coords])
+                            polys.append(_ShpPolygon(zip(xs, ys)))
+                    if polys:
+                        water_fx = unary_union(polys)
+                        if water_fx.geom_type != "Polygon":
+                            water_fx = max((g for g in water_fx.geoms
+                                            if g.geom_type == "Polygon"),
+                                           key=lambda g: g.area)
+                elif fx_water_mode == "синтетическая":
+                    water_fx = oe.synthetic_water_mask(
+                        district_fx, np.random.default_rng(int(c_seed) * 1000))
+            cfg_fx = oe.EffectsConfig(
+                q_min=float(fx_qmin),
+                with_atmosphere=bool(fx_atm),
+                with_cloud_shadow=bool(fx_csh),
+                with_terrain_shadow=bool(fx_tsh),
+                with_glint=bool(fx_glint),
+                atmosphere=oe.AtmosphereParams(tau_min=0.3 * float(fx_tau),
+                                               tau_max=1.5 * float(fx_tau),
+                                               rho=float(fx_rho_atm)),
+                cloud_shadow=oe.CloudShadowParams(),
+                terrain=oe.TerrainParams(ampl_min_m=0.3 * int(fx_ampl),
+                                         ampl_max_m=float(fx_ampl)),
+                glint=oe.GlintParams(gamma=float(fx_gamma)),
+                sun=sun_fx,
+                view=(oe.ViewGeometry(azimuth_deg=(float(fx_sun_az) + 180.0) % 360.0,
+                                      elevation_deg=float(fx_sun_el))
+                      if fx_glint else None),
+                water=water_fx)
+            m_check = tuple(m for m in (1, 2, 3, 5, 10) if m <= int(c_mmax))
+            fx_rows = []
+            prog = st.progress(0.0, text="Испытания с помехами…")
+            try:
+                for i in range(int(c_ntr)):
+                    fx_rows.append(oe.run_scenario_effects({
+                        "law": str(c_law), "q": float(c_q), "rho": float(c_rho),
+                        "seed": int(c_seed) * 1000 + i, "rep": i,
+                        "m_max": int(c_mmax), "m_checkpoints": m_check,
+                        "k_checkpoints": (0, 5, 10, 20, 30, 50, 70),
+                        "with_orbital": True,
+                        "orbital": OrbitalParams(sensor_preset=str(c_preset)),
+                        "effects": cfg_fx,
+                    }))
+                    prog.progress((i + 1) / int(c_ntr),
+                                  text=f"Испытание с помехами {i + 1}/{int(c_ntr)}")
+            except PlacementError as exc:
+                st.error(f"Ошибка размещения: {exc}")
+                st.stop()
+            prog.empty()
+            st.session_state["fx_rows"] = fx_rows
+            try:
+                st.session_state["fx_scn"] = oe.build_effects_scenario({
+                    "law": str(c_law), "q": float(c_q), "rho": float(c_rho),
+                    "seed": int(c_seed) * 1000, "m_max": min(6, int(c_mmax)),
+                    "effects": cfg_fx})
+            except Exception as exc:
+                st.session_state["fx_scn"] = None
+                st.warning(f"Карта эффектов не построена: {exc}")
+
+        fx_rows = st.session_state.get("fx_rows")
+        if fx_rows:
+            ok_fx = [r for r in fx_rows if r.get("status") == "ok"]
+            m_check = tuple(m for m in (1, 2, 3, 5, 10) if m <= int(c_mmax))
+            dis = next((r["effects_disabled"] for r in ok_fx if r.get("effects_disabled")), "")
+            fm = st.columns(4)
+            fm[0].metric("Испытаний (ok)", f"{len(ok_fx)}/{len(fx_rows)}")
+            fm[1].metric("P_опт(1) с помехами",
+                         f"{np.mean([r['p_opt_m1'] for r in ok_fx]):.4f}")
+            fm[2].metric(f"P_опт({m_check[-1]}) с помехами",
+                         f"{np.mean([r[f'p_opt_m{m_check[-1]}'] for r in ok_fx]):.4f}")
+            fm[3].metric("Отключённые эффекты", dis if dis else "нет")
+            if c_rows:
+                ok_base = [r for r in c_rows if r.get("status") == "ok"]
+                if ok_base:
+                    st.caption(
+                        f"Контроль: без новых помех P_опт(1) = "
+                        f"{np.mean([r['p_opt_m1'] for r in ok_base]):.4f}, "
+                        f"P_опт({m_check[-1]}) = "
+                        f"{np.mean([r[f'p_opt_m{m_check[-1]}'] for r in ok_base]):.4f} "
+                        f"(те же seed и параметры облачности).")
+
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+
+            fig_fx, axes_fx = plt.subplots(1, 2, figsize=(13, 5))
+            means = [ro.summarize_values([r[f"p_opt_m{m}"] for r in ok_fx])["m_star"]
+                     for m in m_check]
+            halves = [ro.summarize_values([r[f"p_opt_m{m}"] for r in ok_fx])["epsilon"]
+                      for m in m_check]
+            axes_fx[0].errorbar(list(m_check), means, yerr=halves, marker="o",
+                                capsize=3, label="с помехами")
+            if c_rows:
+                ok_base = [r for r in c_rows if r.get("status") == "ok"]
+                if ok_base:
+                    bm = [ro.summarize_values([r[f"p_opt_m{m}"] for r in ok_base])["m_star"]
+                          for m in m_check]
+                    axes_fx[0].plot(list(m_check), bm, marker="s", linestyle="--",
+                                    label="без новых помех (контроль)")
+            axes_fx[0].set_xlabel("число оптических съёмок m")
+            axes_fx[0].set_ylabel("P_опт(m)")
+            axes_fx[0].set_title("Стратегия A с оптическими помехами (95%-й ДИ)")
+            axes_fx[0].legend(fontsize=9)
+            axes_fx[0].grid(True, alpha=0.3)
+
+            ks_fx = (0, 5, 10, 20, 30, 50, 70)
+            for m, color in zip(m_check, plt.cm.tab10.colors):
+                vals = [ro.summarize_values([r[f"C{m}_p_t_k{k}"] for r in ok_fx
+                                             if isinstance(r.get(f"C{m}_p_t_k{k}"), float)])["m_star"]
+                        for k in ks_fx]
+                lab = "B: ОЭС(1) + РСА" if m == 1 else f"C: ОЭС({m}) + РСА"
+                axes_fx[1].plot(ks_fx, vals, marker="s", markersize=4, linewidth=1.4,
+                                color=color, label=lab)
+            axes_fx[1].axhline(0.95, color="k", linestyle="--", linewidth=0.9)
+            axes_fx[1].set_xlabel("бюджет РСА k (кадры)")
+            axes_fx[1].set_ylabel("P_итог(m, k)")
+            axes_fx[1].set_title("Граница эффективности: ОЭС против ОЭС + РСА")
+            axes_fx[1].legend(fontsize=8)
+            axes_fx[1].grid(True, alpha=0.3)
+            fig_fx.tight_layout()
+            fx_png = "/tmp/sro_effects_strategies.png"
+            fig_fx.savefig(fx_png, dpi=130)
+            plt.close(fig_fx)
+            st.image(fx_png, caption="Оптические помехи: полнота и граница ОЭС/РСА")
+
+            scn_fx = st.session_state.get("fx_scn")
+            if scn_fx is not None:
+                try:
+                    map_png = "/tmp/sro_effects_map.png"
+                    oe.render_effects_map(scn_fx, map_png, shot_index=1)
+                    st.image(map_png, caption="Слои качества Q первой съёмки и рельеф")
+                except Exception as exc:
+                    st.warning(f"Карта эффектов не построена: {exc}")
+
+            fd1, fd2, fd3 = st.columns(3)
+            fd1.download_button(
+                "Скачать результаты с помехами (CSV)",
+                pd.DataFrame([{k: v for k, v in r.items()
+                               if not k.endswith("_curve") and k != "C_curves"}
+                              for r in fx_rows]).to_csv(index=False).encode("utf-8"),
+                file_name="effects_strategies_runs.csv", mime="text/csv")
+            fd2.download_button(
+                "Скачать сводку помех (JSON)",
+                json.dumps({"params": {"law": str(c_law), "q": float(c_q),
+                                       "q_min": float(fx_qmin),
+                                       "effects": [e for e, on in
+                                                   (("atmosphere", fx_atm),
+                                                    ("cloud_shadow", fx_csh),
+                                                    ("terrain_shadow", fx_tsh),
+                                                    ("glint", fx_glint)) if on],
+                                       "sun": [float(fx_sun_az), float(fx_sun_el)]
+                                       if need_sun else None,
+                                       "disabled": dis,
+                                       "n_trials": len(fx_rows)},
+                           "p_opt_m": {str(m): float(np.mean([r[f"p_opt_m{m}"] for r in ok_fx]))
+                                       for m in m_check}},
+                          ensure_ascii=False, indent=2),
+                file_name="effects_summary.json", mime="application/json")
+            if scn_fx is not None:
+                try:
+                    import tempfile as _tmp
+                    _gj_path = _tmp.NamedTemporaryFile(
+                        suffix=".geojson", delete=False).name
+                    oe.export_effects_geojson(scn_fx, _gj_path)
+                    with open(_gj_path, "rb") as _f:
+                        fd3.download_button("Скачать слои (GeoJSON)", _f.read(),
+                                            file_name="effects_layers.geojson",
+                                            mime="application/geo+json")
+                except Exception as exc:
+                    st.caption(f"GeoJSON не собран: {exc}")
+            st.caption(
+                "Помехи моделируются физически осмысленной геометрией (смещение теней "
+                "против Солнца, трассировка луча над синтетическим рельефом, зеркальный "
+                "блик), а не независимыми случайными масками. Рельеф генерируется один "
+                "раз на сценарий и сохраняется между повторными съёмками. Анализ "
+                "непрерывного поля Q (q_mean_m*) и бинарной пригодности A (a_frac_m*) "
+                "ведётся раздельно и выгружается в CSV."
+            )
