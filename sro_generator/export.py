@@ -158,7 +158,7 @@ def render_preview(scenario: Scenario, path: str | Path, show_frames: bool = Tru
             ax.plot(x, y, "r--", linewidth=0.7, alpha=0.8)
     ax.set_xlabel("X, м (восток)")
     ax.set_ylabel("Y, м (север)")
-    ax.set_title(f"Район «{scenario.config.name}»: {len(scenario.objects)} объектов, seed={scenario.config.seed}")
+    ax.set_title(f"Район «{scenario.config.name}»: {len(scenario.objects)} объектов, стартовое число {scenario.config.seed}")
     margin_x = (max(dx) - min(dx)) * 0.04
     margin_y = (max(dy) - min(dy)) * 0.04
     ax.set_xlim(min(dx) - margin_x, max(dx) + margin_x)

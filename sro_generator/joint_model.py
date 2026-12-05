@@ -386,9 +386,9 @@ def render_joint_map(
     ax.set_xlabel("x, м (локальная СК)")
     ax.set_ylabel("y, м (локальная СК)")
     ax.set_title(
-        f"Совместная модель: T — {result.targets.params.model} (seed {result.target_seed}), "
+        f"Совместная модель: T — {result.targets.params.model} (стартовое число {result.target_seed}), "
         f"B — {result.obstacles.params.model if result.obstacles else 'нет'} "
-        f"(seed {result.obstacle_seed})\n"
+        f"(стартовое число {result.obstacle_seed})\n"
         f"P_опт = {g.p_opt:.4f}, P_скр = {g.p_skr:.4f}, "
         f"S(U) = {g.area_reshoot_m2 / 1e6:.2f} км²"
     )

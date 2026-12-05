@@ -237,7 +237,7 @@ def _generate_with_retries(make, seed: int, max_retries: int = 100):
             continue
     raise PlacementError(
         f"repeat_optical: не удалось построить реализацию за {max_retries} повторов "
-        f"(стартовый seed {seed}).")
+        f"(стартовое число {seed}).")
 
 
 def _cloud_params(count: int) -> SpatialModelParams:

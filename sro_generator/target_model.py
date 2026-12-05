@@ -1942,7 +1942,7 @@ def render_statistics_charts(
         if nn_reference is not None and model in nn_reference and nn_reference[model].size:
             xr, yr = _empirical_cdf(nn_reference[model])
             ax.step(xr, yr, where="post", color="black", linewidth=1.1, alpha=0.8,
-                    linestyle="--", label="имитационный эталон (независимые seed)")
+                    linestyle="--", label="имитационный эталон (независимые стартовые числа)")
         if lam is None:
             lam = study["per_model"][model]["runs"][0]["n_objects"] / study["district_area_m2"]
         rgrid = np.linspace(0.0, r_max, 400)

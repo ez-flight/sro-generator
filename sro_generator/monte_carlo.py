@@ -564,7 +564,7 @@ def run_monte_carlo_study(
     n_retries = sum(e.get("placement_retries", 0) for e in experiments)
     if n_retries:
         warnings.append(
-            f"{n_retries} повторов генерации сценария (размещение из исходного seed невозможно): "
+            f"{n_retries} повторов генерации сценария (размещение из исходного числа невозможно): "
             "использовано условное распределение по реализуемым сценариям."
         )
     n_nan_hidden = sum(1 for e in experiments if math.isnan(e["hidden_objects_coverage"]))
