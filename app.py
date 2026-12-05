@@ -143,7 +143,7 @@ with st.sidebar:
     cloud_fraction = st.slider("Доля объектов, недоступных оптике (облачность)", 0.0, 1.0, 0.4)
 
     st.header("Воспроизводимость")
-    seed = st.number_input("Стартовое число (базовое)", value=42, step=1)
+    seed = st.number_input("Стартовое число (базовое, целое ≥ 0)", value=42, min_value=0, step=1)
 
     st.header("Вычисления")
     workers = st.number_input(
@@ -817,7 +817,7 @@ with tab_model_stat:
     ts_beta = ts2.selectbox("Надёжность β", [0.90, 0.95, 0.99], index=1, key="ts_beta")
     ts_eps0 = ts3.number_input("Заданная точность ε₀, м", value=5.0, min_value=0.01,
                                format="%.2f", key="ts_eps0")
-    ts_seed = ts4.number_input("Стартовое число испытаний", value=0, step=1, key="ts_seed")
+    ts_seed = ts4.number_input("Стартовое число испытаний (целое ≥ 0)", value=0, min_value=0, step=1, key="ts_seed")
 
     ts5, ts6, ts7, ts8 = st.columns(4)
     ts_model = ts5.selectbox("Закон для графиков 4–6", list(TARGET_MODELS),
@@ -1116,8 +1116,8 @@ with tab_joint:
     jc1, jc2, jc3 = st.columns(3)
     j_law = jc1.selectbox("Закон объектов T", list(TARGET_MODELS),
                           format_func=lambda m: MODEL_TITLES_RU[m], key="j_law")
-    j_seed_t = jc2.number_input("Стартовое число объектов", value=42, step=1, key="j_seed_t")
-    j_seed_b = jc3.number_input("Стартовое число препятствий", value=7, step=1, key="j_seed_b")
+    j_seed_t = jc2.number_input("Стартовое число объектов (целое ≥ 0)", value=42, min_value=0, step=1, key="j_seed_t")
+    j_seed_b = jc3.number_input("Стартовое число препятствий (целое ≥ 0)", value=7, min_value=0, step=1, key="j_seed_b")
 
     jc4, jc5, jc6 = st.columns(3)
     j_n_clusters = jc4.number_input("Групп (кластерный T)", value=5, min_value=1, step=1,
@@ -1593,7 +1593,7 @@ with tab_cmp:
     c_q = cc2.selectbox("Облачность q", [0.2, 0.4, 0.6, 0.8], index=1, key="c_q")
     c_rho = cc3.slider("Временная корреляция облачности ρ", 0.0, 1.0, 0.0, 0.1,
                        key="c_rho")
-    c_seed = cc4.number_input("Стартовое число", value=42, step=1, key="c_seed")
+    c_seed = cc4.number_input("Стартовое число (целое ≥ 0)", value=42, min_value=0, step=1, key="c_seed")
     cc5, cc6, cc7 = st.columns(3)
     c_mmax = cc5.number_input("Макс. число оптических съёмок m", value=10, min_value=1,
                               max_value=15, step=1, key="c_mmax")
