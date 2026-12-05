@@ -54,13 +54,14 @@ _CSS = """
   .sro-brand .name small{display:block;font-size:11.5px;font-weight:500;
     color:var(--sro-muted)}
 
-  /* Крупная кнопка запуска (прототип: синяя, во всю ширину панели) */
-  section[data-testid="stSidebar"] .stButton > button[kind="primary"]{
-    width:100%;background:var(--sro-accent);border:1px solid var(--sro-accent);
-    border-radius:11px;padding:12px 10px;font-size:15px;font-weight:650;
-    color:#fff}
-  section[data-testid="stSidebar"] .stButton > button[kind="primary"]:hover{
+  /* Акцентные кнопки запуска (везде, не только в сайдбаре) */
+  .stButton > button[kind="primary"]{
+    background:var(--sro-accent);border:1px solid var(--sro-accent);
+    border-radius:11px;font-weight:650;color:#fff}
+  .stButton > button[kind="primary"]:hover{
     background:var(--sro-accent-h);border-color:var(--sro-accent-h)}
+  section[data-testid="stSidebar"] .stButton > button[kind="primary"]{
+    width:100%;padding:12px 10px;font-size:15px}
 
   /* ===== Шапка результатов: заголовок + статус + дата ===== */
   .sro-head{display:flex;align-items:center;gap:14px;flex-wrap:wrap;
@@ -150,6 +151,7 @@ _CSS = """
   .sro-dir .st{font-size:11px;font-weight:700;border-radius:999px;
     padding:2px 10px;display:inline-block;margin-top:9px}
   .sro-dir .st.new{background:var(--sro-ok-bg);color:var(--sro-ok)}
+  .sro-dir .st.moved{background:#eaf1fb;color:var(--sro-accent)}
   .sro-dir .st.legacy{background:#eef1f5;color:var(--sro-muted)}
 </style>
 """
