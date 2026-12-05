@@ -20,7 +20,7 @@ from __future__ import annotations
 import streamlit as st
 
 from ui_pages import cloud, home, legacy
-from ui_pages.styles import inject_css
+from ui_pages.styles import inject_css, sidebar_brand
 
 st.set_page_config(page_title="SRO Generator 4.0", layout="wide",
                    initial_sidebar_state="expanded")
@@ -42,4 +42,5 @@ page = st.navigation(
         ],
     }
 )
+sidebar_brand()
 page.run()
