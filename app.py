@@ -308,9 +308,7 @@ with tab_gen:
         num_rows="dynamic",
         key="manual_centers",
     )
-    gen_k = st.number_input("Итераций досъёмки K", value=30, min_value=1, max_value=500, step=5,
-                            key="gen_k")
-    gen_sel = st.selectbox("Алгоритм досъёмки", ["greedy", "softmax"], key="gen_sel")
+    gen_k, gen_sel = 30, "greedy"
     show_frames = st.checkbox("Показывать кадры на рисунке", value=True) if frames_enabled else False
     show_labels = st.checkbox("Подписи object_id", value=True)
 
